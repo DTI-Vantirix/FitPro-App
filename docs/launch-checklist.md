@@ -261,9 +261,10 @@ Nothing here needs the site to be public.
    - **If all retries fail:** cancel the subscription.
    - **Failed-payment emails:** on, so Stripe tells the person their card failed and
      links to a page to update it. VantraRun sends no email of its own for this.
-8. Tax: switch on Stripe Tax **threshold monitoring** (free), so you are warned when
-   sales in a state approach the point where sales tax must be collected. Leave
-   collection off; VantraRun does not charge tax (see "Decisions still yours").
+8. Managed Payments: make sure it is **on** for the account (Settings → Managed
+   Payments). VantraRun asks for it on every checkout, so Stripe (as Link) is the seller,
+   adds and files sales tax, and handles disputes. If it is off or not available, Stripe
+   refuses the checkout and nobody can subscribe. Check the fee shown there.
 9. Render → the service → Environment: add the four values by hand (an existing service
    is not asked for new ones):
 
@@ -354,12 +355,14 @@ where Stripe sends people back.
   must be settled by one before `SUBSCRIPTIONS` is on for the public: **Liability**, and
   **Governing law** (which names no state yet). Several US states have their own rules
   for automatic renewals; ask about those too.
-- **Sales tax.** Not collected. Step 9.8 turns on Stripe's warning for when a state's
-  threshold is near; what to do then is a decision for you and an accountant.
+- **Sales tax.** Collected and filed by Stripe through Managed Payments (step 9.8); it is
+  added on top of the price at checkout. Tell your accountant that Link is the seller of
+  record for website sales.
 - **Stripe's own trial-reminder email.** Off by choice (step 9.6). You can turn it on
   as well, but for a 7-day trial it arrives at sign-up, not before the charge.
-- **Card disputes.** Nothing in VantraRun reacts to a chargeback. Stripe emails you;
-  cancel or refund in Stripe and the account follows.
+- **Card disputes.** With Managed Payments, Link handles a chargeback as the seller.
+  Nothing in VantraRun reacts to the dispute itself; if it ends in a full refund, the
+  account loses access through the usual refund notice.
 
 ## After each step, what to check
 

@@ -150,6 +150,8 @@ describe('the Stripe client', () => {
     assert.equal(req.body.get('subscription_data[trial_period_days]'), '7');
     assert.equal(req.body.get('subscription_data[metadata][user_id]'), 'user-1');
     assert.equal(req.body.get('subscription_data[billing_mode][type]'), 'flexible');
+    // Stripe (as Link) is the seller of record: asked for outright, not left to an account default.
+    assert.equal(req.body.get('managed_payments[enabled]'), 'true');
     assert.equal(req.body.get('success_url'), 'https://app.test/?checkout=success');
     assert.equal(req.body.get('cancel_url'), 'https://app.test/?checkout=cancelled');
     // Stripe chooses the payment methods from the dashboard settings.

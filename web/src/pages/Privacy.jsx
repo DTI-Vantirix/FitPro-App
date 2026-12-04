@@ -63,7 +63,7 @@ const SECTIONS = [
     body: [
       'Hosting: the server and database run on Render, in the United States. Everything listed above is stored there.',
       'Email: sign-up codes, password-reset links and the reminder before a free trial ends are delivered by Resend, which receives your email address and the message.',
-      'Payments: subscriptions bought on the website are paid through Stripe, which receives your email address and the payment details you enter on its checkout page. Subscriptions bought in the iPhone app are paid through Apple with your Apple account. Each tells us only whether your subscription is active.',
+      'Payments: subscriptions bought on the website are sold through Link, a Stripe service, which is the seller of record. It receives your email address and the payment details and billing address you enter on its checkout page; the address is used to work out sales tax. Subscriptions bought in the iPhone app are paid through Apple with your Apple account. Each tells us only whether your subscription is active.',
       'Maps and directions: when you build a route or open one to run, its waypoints (coordinates, without your name or account) are sent to a routing service to work out the path and the turns. The map you see is drawn by Apple Maps or Google Maps in the phone app and by OpenStreetMap on the website; like any map, those providers see which area is being displayed.',
       'These companies handle data only to provide their part of the service. None of them is given your data to use for their own advertising.',
     ],

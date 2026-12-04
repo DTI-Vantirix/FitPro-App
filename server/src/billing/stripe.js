@@ -128,6 +128,10 @@ export function createStripe(config, { fetch = globalThis.fetch, now = Date.now 
         line_items: [{ price: priceId, quantity: 1 }],
         success_url: successUrl,
         cancel_url: cancelUrl,
+        // Managed Payments: Stripe (as Link) is the seller of record, so it collects and
+        // files sales tax and handles disputes. Asked for outright so the live site does
+        // not depend on an account default; an account without it refuses the session.
+        managed_payments: { enabled: true },
         subscription_data: {
           ...(trialDays > 0 ? { trial_period_days: trialDays } : {}),
           billing_mode: { type: 'flexible' },
