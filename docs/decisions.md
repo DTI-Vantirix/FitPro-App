@@ -230,13 +230,38 @@ Also read there: `current_period_start` and `current_period_end` are on each
 subscription item (`items.data[]`), not on the subscription
 (https://docs.stripe.com/api/subscriptions/object).
 
-Not checked against the reference, and isolated: the customer portal's cancel flow
-(`flow_data[type]=subscription_cancel` with
-`flow_data[subscription_cancel][subscription]`), the "open" filter when listing
-Checkout Sessions, and whether cancelling at the end of the period in flexible billing
-mode sets `cancel_at_period_end` or only a `cancel_at` date (the mapper treats either
-as "ending"; `resume` posts `cancel_at_period_end=false`). Try all three in Stripe's
-test mode before the switch is turned on (step 9 of the launch checklist does).
+**Tried against a real Stripe sandbox on 2026-12-04** (the "VantraRun sandbox"
+account, test card 4242, local server with `stripe listen`). All of these worked with
+no code change:
+
+- Sign-up without a code → paywall → Checkout with the 7-day trial → back in the app;
+  `invoice.paid`, `checkout.session.completed` and `customer.subscription.created`
+  each answered 200.
+- The portal's cancel flow (`flow_data[subscription_cancel][subscription]`) opens
+  straight on the cancel page.
+- Cancelling at period end in flexible billing mode sets **only `cancel_at`**;
+  `cancel_at_period_end` stays false. The mapper shows "Ends on …" correctly, and
+  `resume` (posting `cancel_at_period_end=false`) does clear `cancel_at`.
+- Trial ended early → charged → row `active`. Full refund → row `revoked` and the
+  subscription cancelled at Stripe (the charge → subscription route works).
+- A second subscription for the same account gets no trial ("charged today").
+- Deleting a subscribed account: the customer is deleted and its subscriptions
+  cancelled at Stripe, the user row is gone. (The "open" Checkout Session filter ran
+  as part of this without error; there was no open session to expire.)
+
+Found in that run, and **not decided**:
+
+- *Managed Payments is on in the sandbox account.* The code does not ask for it, yet the
+  Checkout Session came back with `managed_payments.enabled: true`; the page says
+  "Sold through Link" and adds sales tax on top of the price ($49.99 became $54.36).
+  The paywall says "$49.99 a year, charged today", which would then be wrong. Either
+  switch Managed Payments off in the account, or keep it and change the paywall and
+  Terms wording (price "plus tax", who the seller is, who handles refunds).
+- *The sandbox's annual price was $49.99 per month.* Replaced with a yearly price; the
+  live account needs the same check.
+
+Still not tried: a failed renewal and the 3-day allowance (Smart Retries), the trial
+reminder email, and anything on a hosted site (Render's proxy header).
 
 **Not handled in stage 2, on purpose.**
 
