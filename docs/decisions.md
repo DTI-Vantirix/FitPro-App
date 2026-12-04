@@ -257,8 +257,16 @@ Found in that run, and **not decided**:
 - *The sandbox's annual price was $49.99 per month.* Replaced with a yearly price; the
   live account needs the same check.
 
-Still not tried: a failed renewal and the 3-day allowance (Smart Retries), the trial
-reminder email, and anything on a hosted site (Render's proxy header).
+Also tried that day, a renewal that fails (Stripe's test card that attaches but declines
+when charged): the subscription went `past_due`, the row went to `grace` with
+`expires_at` at the end of what was paid for, the app stayed open, and Settings said
+"Your last payment did not go through. Update your card to keep access." Moving the
+row's date showed access at 2 days 23 hours and a 403 `no_access` at 3 days 1 hour.
+Paying the invoice with a working card brought the row back to `active`.
+
+Still not tried: the trial reminder email, Stripe's own retry schedule (set it in the
+dashboard to finish within the 3-day allowance), and anything on a hosted site
+(Render's proxy header).
 
 **Not handled in stage 2, on purpose.**
 
