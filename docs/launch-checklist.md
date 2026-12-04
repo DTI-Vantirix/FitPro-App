@@ -331,8 +331,11 @@ Two things to remember afterwards:
 
 Trying it on your own computer instead of a hosted site: put the same four values and
 `SUBSCRIPTIONS=on` in `server/.env` (never commit that file), and use the Stripe CLI to
-bring webhooks to your machine: `stripe listen --forward-to localhost:4000/api/stripe/webhook`
-prints a signing secret to use as `STRIPE_WEBHOOK_SECRET`. `APP_URL` must be the address
+bring webhooks to your machine:
+`stripe listen --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed,charge.refunded --forward-to localhost:4000/api/stripe/webhook`
+(the CLI refuses to start without `--events`; quote the list in PowerShell). It prints a
+signing secret to use as `STRIPE_WEBHOOK_SECRET`. If the listener stops, replay what it
+missed with `stripe events resend <event id>`. `APP_URL` must be the address
 you open the website at (`http://localhost:5173` with `npm run dev`), because that is
 where Stripe sends people back.
 
