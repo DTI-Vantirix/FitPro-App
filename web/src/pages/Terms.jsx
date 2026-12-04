@@ -27,11 +27,11 @@ const SECTIONS = [
   {
     title: 'Subscription and free trial',
     body: [
-      'VantraRun costs $4.99 a month or $49.99 a year when bought on the website.',
+      'VantraRun costs $4.99 a month or $49.99 a year when bought on the website, plus sales tax where it applies. The tax is shown on the checkout page before you pay.',
       'A new subscription starts with 7 days free, once per person. A payment card is needed to start the trial.',
       'If you do not cancel before the trial ends, the plan you chose is charged on the day it ends.',
       'We email you two days before the trial ends.',
-      'Payment on the website is taken by Stripe. We never receive or store your card number.',
+      'Website purchases are sold through Link, a Stripe service, which is the seller of record: it takes the payment, collects any sales tax, sends your receipt, and its name may appear on your card statement. We never receive or store your card number.',
     ],
   },
   {
@@ -53,6 +53,7 @@ const SECTIONS = [
     body: [
       'Monthly payments are not refundable once charged.',
       'An annual payment is refunded in full if you ask within 14 days of the charge, by emailing info@dtisys.com from the address on your account. Access ends when the refund is made.',
+      'Refunds for website purchases are paid by Link. As the seller of record, Link may also refund a payment itself, for example to settle a dispute with your card issuer. Access ends when a payment is refunded in full.',
     ],
   },
   {

@@ -4,7 +4,7 @@ import { LogOut } from 'lucide-react';
 import { api } from '@/api/client';
 import InviteCodeForm from '@/components/access/InviteCodeForm';
 import DeleteAccountDialog from '@/components/privacy/DeleteAccountDialog';
-import { ANNUAL_SAVING, PLANS, REFUND_DAYS, SUPPORT_EMAIL, TRIAL_DAYS, planById } from '@/lib/plans';
+import { ANNUAL_SAVING, PLANS, PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, TRIAL_DAYS, planById } from '@/lib/plans';
 
 // What a signed-in person without access sees when the server is selling: the two
 // plans, the terms, and the way to Stripe's checkout. Paying happens on Stripe's own
@@ -289,8 +289,8 @@ export default function Paywall({ email, onAllowed, fallback }) {
       <div className="mt-5 space-y-2">
         <p className="text-sm font-semibold text-foreground">
           {trial
-            ? `${TRIAL_DAYS} days free, then ${chosen.price} a ${chosen.per}.`
-            : `${chosen.price} a ${chosen.per}, charged today.`}
+            ? `${TRIAL_DAYS} days free, then ${chosen.price} a ${chosen.per} ${PLUS_TAX}.`
+            : `${chosen.price} a ${chosen.per} ${PLUS_TAX}, charged today.`}
         </p>
         <p className={small}>
           Renews automatically until you cancel. Cancel any time in Settings, under Subscription; you keep access to
@@ -322,7 +322,8 @@ export default function Paywall({ email, onAllowed, fallback }) {
         <Link to="/privacy" className="text-primary hover:underline">
           Privacy policy
         </Link>
-        . Payment is taken by Stripe; VantraRun never sees your card number.
+        . Sold through Link, a Stripe service, which takes the payment and is the seller on your receipt. VantraRun
+        never sees your card number.
       </p>
 
       {inviteCode}

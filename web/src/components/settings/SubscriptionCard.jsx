@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Check, CreditCard } from 'lucide-react';
 import { api } from '@/api/client';
-import { REFUND_DAYS, SUPPORT_EMAIL, longDate, planById } from '@/lib/plans';
+import { PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, longDate, planById } from '@/lib/plans';
 
 // The website subscription of the signed-in person: what it is, when it renews or
 // ends, and the way to Stripe's pages for the card, invoices and cancelling.
@@ -76,7 +76,7 @@ export default function SubscriptionCard() {
   let line;
   if (grace) line = 'Your last payment did not go through. Update your card to keep access.';
   else if (ending) line = `Ends on ${date}.${trial ? ' You will not be charged.' : ''}`;
-  else if (trial) line = plan ? `Free trial. Ends on ${date}, then ${plan.price} a ${plan.per}.` : `Free trial. Ends on ${date}.`;
+  else if (trial) line = plan ? `Free trial. Ends on ${date}, then ${plan.price} a ${plan.per} ${PLUS_TAX}.` : `Free trial. Ends on ${date}.`;
   else line = `Renews on ${date}.`;
 
   return (

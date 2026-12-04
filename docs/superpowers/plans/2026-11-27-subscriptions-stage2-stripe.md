@@ -462,4 +462,4 @@ Points where this plan knowingly differs:
 
 - Stripe prefers its SDK; this plan calls the HTTPS API directly (decision 1).
 - Stripe's trial example uses its newer "trial offers" with Accounts v2 customers and subscriptions created directly. That path does not go through hosted Checkout, so this plan keeps the trial on the Checkout Session.
-- Stripe offers "Managed Payments" (Stripe as the seller of record, handling tax and fraud for a higher fee). Not chosen; it is the owner's call and can be revisited.
+- Stripe offers "Managed Payments" (Stripe as the seller of record, handling tax and fraud for a higher fee). Not chosen when this plan was written; chosen by the owner on 4 December 2026 after the sandbox run (see `docs/decisions.md`).

@@ -56,7 +56,7 @@ test('sign-up without a code lands on the paywall, not in the app', async ({ bro
   await expect(page.getByText('$4.99 a month', { exact: true })).toBeVisible();
   await expect(page.getByText('Save $9.89 a year')).toBeVisible();
   await expect(page.getByRole('radio', { name: /Annual/ })).toBeChecked();
-  await expect(page.getByText('7 days free, then $49.99 a year.')).toBeVisible();
+  await expect(page.getByText('7 days free, then $49.99 a year plus tax where it applies.')).toBeVisible();
   await expect(
     page.getByText('Renews automatically until you cancel. Cancel any time in Settings, under Subscription; you keep access to the end of the period you paid for.')
   ).toBeVisible();
@@ -64,7 +64,7 @@ test('sign-up without a code lands on the paywall, not in the app', async ({ bro
   await expect(
     page.getByText('Monthly payments are not refundable. An annual payment is refunded in full if you ask within 14 days of the charge: email info@dtisys.com.')
   ).toBeVisible();
-  await expect(page.getByText(/Payment is taken by Stripe; VantraRun never sees your card number\./)).toBeVisible();
+  await expect(page.getByText(/Sold through Link, a Stripe service, which takes the payment and is the seller on your receipt\. VantraRun never sees your card number\./)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Subscribe', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'I have an invite code' })).toBeVisible();
   await expect(page.getByText(SUBSCRIBER.email)).toBeVisible();
@@ -81,11 +81,11 @@ test('sign-up without a code lands on the paywall, not in the app', async ({ bro
   const visitor = await browser.newPage();
   await visitor.goto('/terms');
   await expect(visitor.getByRole('heading', { name: 'Terms of use' })).toBeVisible();
-  await expect(visitor.getByText('VantraRun costs $4.99 a month or $49.99 a year when bought on the website.')).toBeVisible();
+  await expect(visitor.getByText('VantraRun costs $4.99 a month or $49.99 a year when bought on the website, plus sales tax where it applies. The tax is shown on the checkout page before you pay.')).toBeVisible();
   await expect(visitor.getByText('Monthly payments are not refundable once charged.')).toBeVisible();
   await visitor.goto('/privacy');
   await expect(visitor.getByRole('heading', { name: 'Your data stays yours' })).toBeVisible();
-  await expect(visitor.getByText(/subscriptions bought on the website are paid through Stripe/)).toBeVisible();
+  await expect(visitor.getByText(/subscriptions bought on the website are sold through Link, a Stripe service/)).toBeVisible();
   await visitor.close();
 });
 
@@ -99,7 +99,7 @@ test('the sign-up form says what creating an account agrees to', async ({ browse
 
 test('subscribing opens the app although no webhook arrives', async ({ request }) => {
   await page.getByRole('radio', { name: /Monthly/ }).check();
-  await expect(page.getByText('7 days free, then $4.99 a month.')).toBeVisible();
+  await expect(page.getByText('7 days free, then $4.99 a month plus tax where it applies.')).toBeVisible();
 
   // First they change their mind on Stripe's page and come back.
   await stripe(request, { action: 'cancel-next-checkout' });
@@ -145,7 +145,7 @@ test('Settings shows the trial, cancelling shows "Ends on" with Resume, and Resu
   const card = page.locator('section', { has: page.getByRole('heading', { name: 'Subscription', exact: true }) });
   await expect(card).toBeVisible();
   await expect(card.getByText('Monthly plan, $4.99 a month')).toBeVisible();
-  await expect(card.getByText(/^Free trial\. Ends on .+, then \$4\.99 a month\.$/)).toBeVisible();
+  await expect(card.getByText(/^Free trial\. Ends on .+, then \$4\.99 a month plus tax where it applies\.$/)).toBeVisible();
   await expect(card.getByRole('button', { name: 'Manage subscription' })).toBeVisible();
   await expect(
     card.getByText(/Monthly payments are not refundable\. Annual: full refund within 14 days of the charge, on request to info@dtisys\.com\./)
@@ -162,7 +162,7 @@ test('Settings shows the trial, cancelling shows "Ends on" with Resume, and Resu
 
   await card.getByRole('button', { name: 'Resume' }).click();
   await expect(card.getByText('Your subscription continues.')).toBeVisible();
-  await expect(card.getByText(/^Free trial\. Ends on .+, then \$4\.99 a month\.$/)).toBeVisible();
+  await expect(card.getByText(/^Free trial\. Ends on .+, then \$4\.99 a month plus tax where it applies\.$/)).toBeVisible();
   await expect(card.getByRole('button', { name: 'Resume' })).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Cancel subscription' })).toBeVisible();
 });
@@ -195,7 +195,7 @@ test('a refund in the middle of a session sends the person to the paywall', asyn
   // the next thing they do in the app is refused by the server; the paywall takes over
   await page.getByRole('link', { name: 'Routes' }).first().click();
   await expect(page.getByRole('heading', { name: 'Subscribe to VantraRun' })).toBeVisible();
-  await expect(page.getByText('$4.99 a month, charged today.').or(page.getByText('$49.99 a year, charged today.'))).toBeVisible();
+  await expect(page.getByText('$4.99 a month plus tax where it applies, charged today.').or(page.getByText('$49.99 a year plus tax where it applies, charged today.'))).toBeVisible();
   await expect(page.getByText(/7 days free/)).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Today' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();

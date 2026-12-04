@@ -251,12 +251,9 @@ no code change:
 
 Found in that run, and **not decided**:
 
-- *Managed Payments is on in the sandbox account.* The code does not ask for it, yet the
-  Checkout Session came back with `managed_payments.enabled: true`; the page says
-  "Sold through Link" and adds sales tax on top of the price ($49.99 became $54.36).
-  The paywall says "$49.99 a year, charged today", which would then be wrong. Either
-  switch Managed Payments off in the account, or keep it and change the paywall and
-  Terms wording (price "plus tax", who the seller is, who handles refunds).
+- *Managed Payments was on in the sandbox account* without the code asking for it: the
+  page says "Sold through Link" and adds sales tax on top ($49.99 became $54.36).
+  **Decided the same day: keep it on** (see the entry below).
 - *The sandbox's annual price was $49.99 per month.* Replaced with a yearly price; the
   live account needs the same check.
 
@@ -274,8 +271,21 @@ reminder email, and anything on a hosted site (Render's proxy header).
 - *Sales tax.* Not collected. Stripe Tax's threshold monitoring (free) should be on so
   the owner is warned when a state's threshold is near.
 - *A second trial through Apple.* Stage 3; the design accepts it as a small leak.
-- *Managed Payments* (Stripe as the seller of record) and Stripe's newer "trial
-  offers": not used; see the end of the plan.
+- Stripe's newer "trial offers": not used; see the end of the plan.
+
+**2026-12-04 — Managed Payments on.** The owner chose to sell website subscriptions
+through Stripe Managed Payments: Stripe, as Link, is the seller of record. It collects
+and files sales tax, handles disputes and billing questions, and may refund a customer
+itself. The cost is a higher fee per sale (confirm the rate in the dashboard), tax added
+on top of $4.99 / $49.99 in taxed states, and "Sold through Link" on the checkout page
+and receipt. This replaces the earlier "sales tax: not collected" and "Managed Payments:
+not used" positions. In the code: `createCheckoutSession` sends
+`managed_payments[enabled]=true` (accepted by the sandbox on API version
+`2026-11-18.endive`), so an account where Managed Payments is not available refuses the
+session and nobody can subscribe until it is switched on. The paywall and the Settings
+card say "plus tax where it applies"; the Terms and the privacy policy name Link as the
+seller. A refund made by Link arrives as the same `charge.refunded` notice, so access
+ends the same way.
 
 **2026-11-25 — Gym hidden for now.** The owner wants the first release to be a
 run coach, with gym logging built back up later. The website no longer shows the
