@@ -30,3 +30,5 @@ export function serialised(key, work) {
 
 export const customerKey = (customerId) => `stripe-customer:${customerId}`;
 export const accountKey = (userId) => `billing-account:${userId}`;
+// One Apple subscription (Apple's original transaction id): ask Apple, then write, in order.
+export const appleKey = (originalTransactionId) => `apple-subscription:${originalTransactionId}`;

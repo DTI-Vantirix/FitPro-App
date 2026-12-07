@@ -391,3 +391,132 @@ describe('the App Store Server API client', () => {
     assert.equal(seen.length, 0);
   });
 });
+
+// ---------------------------------------------------------------- Apple's answer -> our row
+const { entitlementFromApple, sandboxAllowed } = await import('../src/billing/apple/sync.js');
+
+describe("from Apple's answer to an entitlement row", () => {
+  const NOW = new Date('2026-12-04T12:00:00Z');
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = (days) => NOW.getTime() + days * DAY;
+  const isoAt = (days) => new Date(at(days)).toISOString();
+  const quiet = { warn() {} };
+  const TOKEN = '0b0e6c5e-93f4-4c58-9a0e-0d6f6f0a8a11';
+  const transaction = (change = {}) => ({
+    originalTransactionId: '2000000111222333',
+    transactionId: '2000000111222333',
+    bundleId: 'com.vantrarun.app',
+    productId: 'com.vantrarun.app.monthly',
+    purchaseDate: at(-2),
+    expiresDate: at(28),
+    type: 'Auto-Renewable Subscription',
+    inAppOwnershipType: 'PURCHASED',
+    environment: 'Production',
+    appAccountToken: TOKEN,
+    ...change,
+  });
+  const renewal = (change = {}) => ({ originalTransactionId: '2000000111222333', autoRenewStatus: 1, ...change });
+  const map = (status, tx = {}, rn = {}) => entitlementFromApple({ status, transaction: transaction(tx), renewal: renewal(rn) }, NOW, quiet);
+  const base = { external_id: '2000000111222333', plan: 'monthly', environment: 'Production', owner_token: TOKEN, cancel_at_period_end: false, trial_started_at: null, note: null };
+
+  test('active', () => {
+    assert.deepEqual(map(1), { ...base, status: 'active', expires_at: isoAt(28) });
+    assert.equal(map(1, { productId: 'com.vantrarun.app.annual' }).plan, 'annual');
+  });
+
+  test('a trial is recognised only with both offer fields', () => {
+    assert.deepEqual(map(1, { offerType: 1, offerDiscountType: 'FREE_TRIAL', expiresDate: at(5) }), {
+      ...base, status: 'trial', expires_at: isoAt(5), trial_started_at: isoAt(-2),
+    });
+    assert.equal(map(1, { offerType: 1 }).status, 'active');
+    assert.equal(map(1, { offerDiscountType: 'FREE_TRIAL' }).status, 'active');
+    assert.equal(map(1, { offerType: 1, offerDiscountType: 'PAY_AS_YOU_GO' }).status, 'active');
+    assert.equal(map(1, { offerType: 2, offerDiscountType: 'FREE_TRIAL' }).status, 'active');
+    assert.equal(map(1, { offerType: 1 }).trial_started_at, null);
+  });
+
+  test('a cancelled trial keeps its access and says it will end', () => {
+    const row = map(1, { offerType: 1, offerDiscountType: 'FREE_TRIAL', expiresDate: at(5) }, { autoRenewStatus: 0 });
+    assert.deepEqual([row.status, row.cancel_at_period_end, row.expires_at], ['trial', true, isoAt(5)]);
+    assert.equal(map(1, {}, { autoRenewStatus: 0 }).cancel_at_period_end, true);
+    assert.equal(entitlementFromApple({ status: 1, transaction: transaction(), renewal: null }, NOW, quiet).cancel_at_period_end, false);
+  });
+
+  test("Apple's Billing Grace Period: access ends when Apple says it does", async () => {
+    const { GRACE_DAYS, isLive } = await import('../src/access.js');
+    // Apple's 16-day period: with our allowance added, the row is good to that moment and no further
+    const sixteen = map(4, { expiresDate: at(-1) }, { gracePeriodExpiresDate: at(15) });
+    assert.deepEqual([sixteen.status, sixteen.expires_at], ['grace', isoAt(15 - GRACE_DAYS)]);
+    const row = { source: 'apple', ...sixteen };
+    assert.equal(isLive(row, new Date(at(15) - 1000)), true);
+    assert.equal(isLive(row, new Date(at(15) + 1000)), false);
+    // Apple's 3-day period is our allowance exactly: the date is the end of the paid period
+    assert.equal(map(4, { expiresDate: at(-1) }, { gracePeriodExpiresDate: at(2) }).expires_at, isoAt(-1));
+    // never earlier than the end of the paid period
+    assert.equal(map(4, { expiresDate: at(-1) }, { gracePeriodExpiresDate: at(0) }).expires_at, isoAt(-1));
+    // Apple gave no date: as billing retry
+    assert.equal(map(4, { expiresDate: at(-1) }).expires_at, isoAt(-1));
+  });
+
+  test('billing retry with no Apple grace ends three days after the paid period', async () => {
+    const { isLive } = await import('../src/access.js');
+    const retry = map(3, { expiresDate: at(-1) }, { isInBillingRetryPeriod: true });
+    assert.deepEqual([retry.status, retry.expires_at, retry.cancel_at_period_end], ['grace', isoAt(-1), false]);
+    const row = { source: 'apple', ...retry };
+    assert.equal(isLive(row, new Date(at(1.9))), true);
+    assert.equal(isLive(row, new Date(at(2.1))), false);
+  });
+
+  test('expired', () => {
+    assert.deepEqual(map(2, { expiresDate: at(-10) }, { autoRenewStatus: 0 }), { ...base, status: 'expired', expires_at: isoAt(-10) });
+    assert.equal(map(2, { expiresDate: undefined }).expires_at, NOW.toISOString());
+  });
+
+  test('a refund is revoked at the moment of the refund, whatever the status says', () => {
+    assert.deepEqual(map(5, { revocationDate: at(-0.5), revocationReason: 0 }), { ...base, status: 'revoked', expires_at: isoAt(-0.5), note: 'Refunded by Apple' });
+    assert.deepEqual(map(1, { revocationDate: at(-0.5) }).status, 'revoked');
+    assert.equal(map(5).expires_at, NOW.toISOString());
+    assert.equal(map(5, {}, { autoRenewStatus: 0 }).cancel_at_period_end, false);
+  });
+
+  test('nothing is written for a status this build does not know, or a live status with no end date', () => {
+    const warnings = [];
+    const log = { warn: (message) => warnings.push(message) };
+    for (const status of [0, 6, 'active', undefined, null]) {
+      assert.equal(entitlementFromApple({ status, transaction: transaction(), renewal: renewal() }, NOW, log), null, String(status));
+    }
+    for (const status of [1, 3, 4]) {
+      assert.equal(entitlementFromApple({ status, transaction: transaction({ expiresDate: undefined }), renewal: renewal() }, NOW, log), null);
+    }
+    assert.equal(warnings.length, 8);
+    assert.equal(entitlementFromApple({ status: 1, transaction: null, renewal: null }, NOW, log), null);
+  });
+
+  test('a family-shared transaction gives nothing', () => {
+    assert.equal(map(1, { inAppOwnershipType: 'FAMILY_SHARED' }), null);
+    assert.equal(map(1, { inAppOwnershipType: undefined }), null);
+  });
+
+  test('an unknown product gives no plan, and a warning', () => {
+    const warnings = [];
+    const row = entitlementFromApple({ status: 1, transaction: transaction({ productId: 'com.vantrarun.app.lifetime' }), renewal: renewal() }, NOW, { warn: (m) => warnings.push(m) });
+    assert.equal(row.plan, null);
+    assert.equal(row.status, 'active');
+    assert.equal(warnings.length, 1);
+  });
+
+  test('the owner token is lower-cased, and anything that is not a UUID is no token', () => {
+    assert.equal(map(1, { appAccountToken: TOKEN.toUpperCase() }).owner_token, TOKEN);
+    for (const value of [undefined, '', 'not-a-uuid', 42, "'; drop table users; --"]) assert.equal(map(1, { appAccountToken: value }).owner_token, null);
+  });
+
+  test('who may use sandbox purchases', () => {
+    const config = (apple) => ({ apple: { sandboxEmails: [], sandboxEveryone: false, ...apple } });
+    assert.equal(sandboxAllowed(config({}), 'a@x.com'), false);
+    assert.equal(sandboxAllowed(config({ sandboxEmails: ['a@x.com'] }), 'A@x.com'), true);
+    assert.equal(sandboxAllowed(config({ sandboxEmails: ['a@x.com'] }), 'b@x.com'), false);
+    assert.equal(sandboxAllowed(config({ sandboxEveryone: true }), 'b@x.com'), true);
+    assert.equal(sandboxAllowed(config({ sandboxEmails: ['a@x.com'] }), null), false);
+    assert.equal(sandboxAllowed({}, 'a@x.com'), false);
+  });
+});
