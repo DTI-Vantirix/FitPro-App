@@ -41,6 +41,15 @@ if (config.stripe.ready) {
 } else if (config.subscriptions) {
   console.warn('[billing] SUBSCRIPTIONS is on but a Stripe setting is missing (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_MONTHLY, STRIPE_PRICE_ANNUAL): nobody can subscribe and the gate shows the invite code only.');
 }
+if (config.apple.ready) {
+  const who = config.apple.sandboxEveryone ? 'every account (this is not production)' : `${config.apple.sandboxEmails.length} account(s)`;
+  console.log(`[billing] Apple in-app purchase keys are set for ${config.apple.bundleId}. Sandbox purchases are accepted for ${who}.`);
+} else if (config.subscriptions) {
+  console.warn('[billing] SUBSCRIPTIONS is on but an Apple setting is missing or unreadable (APPLE_IAP_ISSUER_ID, APPLE_IAP_KEY_ID, APPLE_IAP_PRIVATE_KEY): the iPhone app offers the website and the invite code only.');
+}
+if (config.production && String(process.env.APPLE_SANDBOX_EMAILS || '').split(',').some((entry) => entry.trim() === '*')) {
+  console.warn('[billing] APPLE_SANDBOX_EMAILS contains "*", which is ignored in production: list the VantraRun account emails that may use test purchases.');
+}
 
 // Nothing a single request does may stop the process: a failure that escapes the
 // request handler is logged and answered, and a stray rejection is only logged.

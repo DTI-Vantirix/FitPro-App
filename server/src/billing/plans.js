@@ -7,6 +7,20 @@ export const PLANS = {
   annual: { amountCents: 4999, interval: 'year', price: '$49.99', per: 'year' },
 };
 
+// The same two plans as sold by Apple in the iPhone app. The product ids are typed into
+// App Store Connect by the owner and can never be reused, so they live here and nowhere
+// else on the server. Apple's prices are not here: the app shows what Apple returns.
+export const APPLE_PRODUCTS = { monthly: 'com.vantrarun.app.monthly', annual: 'com.vantrarun.app.annual' };
+// The subscription group's reference name in App Store Connect.
+export const APPLE_SUBSCRIPTION_GROUP = 'VantraRun';
+
+/** Which plan an Apple product id is, or null when it is neither of ours. */
+export function planForProduct(productId) {
+  if (productId === APPLE_PRODUCTS.monthly) return 'monthly';
+  if (productId === APPLE_PRODUCTS.annual) return 'annual';
+  return null;
+}
+
 // One free trial per account, on either plan.
 export const TRIAL_DAYS = 7;
 
