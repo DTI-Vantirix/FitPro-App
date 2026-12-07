@@ -4353,3 +4353,264 @@ describe('subscribing in the iPhone app', () => {
     }
   });
 });
+
+describe('Apple notifications', () => {
+  let store;
+  const INVALID = { status: 400, data: { error: 'Invalid signature.' } };
+  const RECEIVED = { status: 200, data: { received: true } };
+  const noticeRow = async (uuid) => (await db.query('select * from apple_notifications where id = $1', [uuid]))[0] || null;
+  const noticeCount = async () => (await db.query('select count(*)::int as n from apple_notifications', []))[0].n;
+  const postRaw = (raw) => store.on('POST', '/api/apple/notifications', { raw, headers: { 'Content-Type': 'application/json' } });
+  // A subscriber whose purchase the server already knows.
+  async function subscriber(email, options = {}) {
+    const who = await legacyUser(email);
+    const bought = store.fake.buy({ token: who.user.id, trial: false, ...options });
+    await store.sync(bought.originalTransactionId, { environment: options.environment || 'Production' });
+    return { who, id: bought.originalTransactionId };
+  }
+
+  before(async () => {
+    store = await appStore();
+  });
+  after(async () => {
+    await store?.close();
+  });
+
+  test('an unsigned or wrongly signed notice is refused and changes nothing', async () => {
+    const { who, id } = await subscriber('nat.notice@iap.example.com');
+    store.fake.refund(id);
+    const before = { notices: await noticeCount(), calls: store.fake.calls.length, row: await appleRow(id) };
+    const payload = store.fake.notificationPayload('REFUND', null, id);
+    const bodyOf = (signedPayload) => JSON.stringify({ signedPayload });
+    const forgeries = [
+      'this is not JSON',
+      '',
+      JSON.stringify({ signedPayload: 42 }),
+      JSON.stringify({ payload: 'x' }),
+      JSON.stringify(payload), // the notice itself, unsigned
+      bodyOf(Buffer.from(JSON.stringify(payload)).toString('base64url')),
+      bodyOf(store.fake.signWith({ alg: 'none' }, payload)),
+      // a valid signature under another root
+      bodyOf(store.fake.signWith({ chain: 'other-root' }, payload)),
+      // a valid notice, for another app
+      bodyOf(store.fake.signWith({}, { ...payload, data: { ...payload.data, bundleId: 'com.someone.else' } })),
+      // production, and not our app id
+      bodyOf(store.fake.signWith({}, { ...payload, data: { ...payload.data, appAppleId: 1234567890 } })),
+      // Apple's signature on the notice, somebody else's on the transaction inside it
+      bodyOf(store.fake.signWith({}, { ...payload, data: { ...payload.data, signedTransactionInfo: store.fake.signWith({ chain: 'other-root' }, store.fake.transactionOf(id)) } })),
+    ];
+    for (const body of forgeries) assert.deepEqual(await postRaw(body), INVALID, body.slice(0, 60));
+    assert.equal(await noticeCount(), before.notices, 'nothing recorded');
+    assert.equal(store.fake.calls.length, before.calls, 'Apple was not asked');
+    assert.deepEqual(await appleRow(id), before.row);
+    assert.equal((await store.runs(who)).status, 200);
+  });
+
+  test('the endpoint is not there without the keys', async () => {
+    const { id } = await subscriber('kay.nokeys@iap.example.com');
+    const notice = store.fake.notification('DID_RENEW', null, id);
+    const res = await call('POST', '/api/apple/notifications', { raw: notice.body, headers: { 'Content-Type': 'application/json' } });
+    assert.deepEqual(res, { status: 404, data: { error: 'Not found' } });
+    // with the switch on and no keys, the same
+    const switchOnly = await startApp({ subscriptions: true });
+    try {
+      assert.equal((await call('POST', '/api/apple/notifications', { raw: notice.body, headers: { 'Content-Type': 'application/json' }, origin: switchOnly.origin })).status, 404);
+    } finally {
+      await switchOnly.close();
+    }
+    assert.equal(await noticeRow(notice.uuid), null);
+  });
+
+  test("a purchase whose claim never reached the server is opened by Apple's notice", async () => {
+    const lou = await legacyUser('lou.lostclaim@iap.example.com');
+    const bought = store.fake.buy({ token: lou.user.id });
+    assert.deepEqual(await store.runs(lou), NO_ACCESS_ON);
+    const notice = store.fake.notification('SUBSCRIBED', 'INITIAL_BUY', bought.originalTransactionId);
+    assert.deepEqual(await store.notify(notice), RECEIVED);
+    assert.equal((await store.runs(lou)).status, 200);
+    const row = await appleRow(bought.originalTransactionId);
+    assert.deepEqual([row.user_id, row.status, row.plan], [lou.user.id, 'trial', 'monthly']);
+    const recorded = await noticeRow(notice.uuid);
+    assert.deepEqual([recorded.type, recorded.subtype, recorded.environment], ['SUBSCRIBED', 'INITIAL_BUY', 'Production']);
+  });
+
+  test('renewal, failure to renew, expiry and a change of renewal setting each bring the row up to date', async () => {
+    const { who, id } = await subscriber('una.uptodate@iap.example.com');
+    const state = async () => {
+      const row = await appleRow(id);
+      return [row.status, row.cancel_at_period_end];
+    };
+    const firstEnd = (await appleRow(id)).expires_at.getTime();
+
+    store.fake.renew(id);
+    assert.deepEqual(await store.notify(store.fake.notification('DID_RENEW', null, id)), RECEIVED);
+    assert.ok((await appleRow(id)).expires_at.getTime() > firstEnd);
+
+    store.fake.set(id, { renewal: { autoRenewStatus: 0 } });
+    await store.notify(store.fake.notification('DID_CHANGE_RENEWAL_STATUS', 'AUTO_RENEW_DISABLED', id));
+    assert.deepEqual(await state(), ['active', true]);
+    store.fake.set(id, { renewal: { autoRenewStatus: 1 } });
+    await store.notify(store.fake.notification('DID_CHANGE_RENEWAL_STATUS', 'AUTO_RENEW_ENABLED', id));
+    assert.deepEqual(await state(), ['active', false]);
+
+    // the renewal fails, with Apple's Billing Grace Period (16 days here)
+    const paidUntil = Date.now() - 60 * 1000;
+    store.fake.set(id, { status: 4, transaction: { expiresDate: paidUntil }, renewal: { gracePeriodExpiresDate: paidUntil + 16 * DAY_MS, isInBillingRetryPeriod: true } });
+    await store.notify(store.fake.notification('DID_FAIL_TO_RENEW', 'GRACE_PERIOD', id));
+    let row = await appleRow(id);
+    assert.equal(row.status, 'grace');
+    assert.equal(row.expires_at.getTime(), paidUntil + (16 - GRACE_DAYS) * DAY_MS, 'access ends when Apple says the grace period does');
+    assert.equal((await store.runs(who)).status, 200);
+
+    // ...and without one: billing retry
+    store.fake.set(id, { status: 3, renewal: { gracePeriodExpiresDate: null } });
+    await store.notify(store.fake.notification('DID_FAIL_TO_RENEW', null, id));
+    row = await appleRow(id);
+    assert.deepEqual([row.status, row.expires_at.getTime()], ['grace', paidUntil]);
+    assert.equal((await store.runs(who)).status, 200, 'inside our own three days');
+
+    store.fake.set(id, { transaction: { expiresDate: Date.now() - 5 * DAY_MS } });
+    await store.notify(store.fake.notification('GRACE_PERIOD_EXPIRED', null, id));
+    assert.deepEqual(await store.runs(who), NO_ACCESS_ON);
+
+    store.fake.set(id, { status: 2 });
+    await store.notify(store.fake.notification('EXPIRED', 'BILLING_RETRY', id));
+    assert.deepEqual(await state(), ['expired', false]);
+  });
+
+  test('a refund notice ends access at once, a revoke notice does the same, a reversed refund reopens it', async () => {
+    const { who, id } = await subscriber('rex.refunded@iap.example.com', { plan: 'annual' });
+    assert.equal((await store.runs(who)).status, 200);
+    store.fake.refund(id);
+    assert.deepEqual(await store.notify(store.fake.notification('REFUND', null, id)), RECEIVED);
+    let row = await appleRow(id);
+    assert.deepEqual([row.status, row.note], ['revoked', 'Refunded by Apple']);
+    assert.deepEqual(await store.runs(who), NO_ACCESS_ON, 'although the period had months left');
+
+    // Apple takes the refund back
+    store.fake.set(id, { status: 1, transaction: { revocationDate: null, revocationReason: null } });
+    assert.deepEqual(await store.notify(store.fake.notification('REFUND_REVERSED', null, id)), RECEIVED);
+    row = await appleRow(id);
+    assert.deepEqual([row.status, row.note], ['active', null]);
+    assert.equal((await store.runs(who)).status, 200);
+
+    // a revoke (the purchaser left Family Sharing, or Apple revoked it)
+    store.fake.refund(id);
+    assert.deepEqual(await store.notify(store.fake.notification('REVOKE', null, id)), RECEIVED);
+    assert.equal((await appleRow(id)).status, 'revoked');
+    assert.deepEqual(await store.runs(who), NO_ACCESS_ON);
+  });
+
+  test('a refund ends the Apple row and leaves a free pass standing', async () => {
+    const { who, id } = await subscriber('fran.freepass@iap.example.com');
+    await db.tx((tx) => grantFree(tx, { userId: who.user.id, source: 'admin', grantedBy: 'owner@example.com' }));
+    store.fake.refund(id);
+    await store.notify(store.fake.notification('REFUND', null, id));
+    const rows = await entitlementsOf(who.user.id);
+    assert.deepEqual(rows.map((r) => [r.source, r.status]).sort(), [['admin', 'active'], ['apple', 'revoked']]);
+    assert.equal((await store.runs(who)).status, 200);
+    assert.equal((await store.access(who)).data.reason, 'granted');
+  });
+
+  test('a notice that lies about the state changes nothing', async () => {
+    const { who, id } = await subscriber('liz.lied@iap.example.com');
+    const before = await appleRow(id);
+    // Apple says active. A signed notice claims it expired (an old one replayed, or the wrong type).
+    const payload = store.fake.notificationPayload('EXPIRED', 'VOLUNTARY', id);
+    payload.data.status = 2;
+    assert.deepEqual(await postRaw(JSON.stringify({ signedPayload: store.fake.signWith({}, payload) })), RECEIVED);
+    assert.deepEqual(await appleRow(id), before);
+    assert.equal((await store.runs(who)).status, 200);
+    // and the other way round: a notice saying "renewed" for a subscription Apple says is refunded
+    store.fake.refund(id);
+    const lie = store.fake.notificationPayload('DID_RENEW', null, id);
+    lie.data.status = 1;
+    await postRaw(JSON.stringify({ signedPayload: store.fake.signWith({}, lie) }));
+    assert.equal((await appleRow(id)).status, 'revoked');
+  });
+
+  test('a repeated notice changes nothing', async () => {
+    const { id } = await subscriber('rita.repeat@iap.example.com');
+    store.fake.renew(id);
+    const notice = store.fake.notification('DID_RENEW', null, id);
+    const calls = store.fake.callsTo('getSubscriptionStatuses').length;
+    assert.deepEqual(await store.notify(notice), RECEIVED);
+    const row = await appleRow(id);
+    assert.deepEqual(await store.notify(notice), { status: 200, data: { received: true, duplicate: true } });
+    assert.deepEqual(await store.notify(notice), { status: 200, data: { received: true, duplicate: true } });
+    assert.equal(store.fake.callsTo('getSubscriptionStatuses').length, calls + 1, 'one call to Apple');
+    assert.deepEqual(await appleRow(id), row);
+    // two deliveries at the same moment: one is handled, the other finds it recorded
+    store.fake.renew(id);
+    const twin = store.fake.notification('DID_RENEW', null, id);
+    const both = await Promise.all([store.notify(twin), store.notify(twin)]);
+    assert.deepEqual(both.map((r) => Boolean(r.data.duplicate)).sort(), [false, true]);
+  });
+
+  test('an old notice arriving after expiry does not reopen access', async () => {
+    const { who, id } = await subscriber('olga.old@iap.example.com');
+    // made while the subscription was running, delivered a week late
+    const old = store.fake.notification('DID_RENEW', null, id);
+    store.fake.set(id, { status: 2, transaction: { expiresDate: Date.now() - DAY_MS } });
+    await store.notify(store.fake.notification('EXPIRED', 'VOLUNTARY', id));
+    assert.deepEqual(await store.runs(who), NO_ACCESS_ON);
+    assert.deepEqual(await store.notify(old), RECEIVED);
+    assert.equal((await appleRow(id)).status, 'expired');
+    assert.deepEqual(await store.runs(who), NO_ACCESS_ON);
+  });
+
+  test('a notice is asked for again when Apple cannot be reached', async () => {
+    const { id } = await subscriber('ada.again@iap.example.com');
+    store.fake.refund(id);
+    const notice = store.fake.notification('REFUND', null, id);
+    store.fake.failNext('getSubscriptionStatuses');
+    const failed = await store.notify(notice);
+    assert.equal(failed.status, 500);
+    assert.equal(await noticeRow(notice.uuid), null, 'nothing recorded, so Apple sends it again');
+    assert.equal((await appleRow(id)).status, 'active');
+    assert.deepEqual(await store.notify(notice), RECEIVED);
+    assert.equal((await appleRow(id)).status, 'revoked');
+    assert.ok(await noticeRow(notice.uuid));
+  });
+
+  test('a notice for a subscription nobody here owns is accepted and ignored', async () => {
+    const outside = store.fake.buy({ token: null });
+    const ghost = store.fake.buy({ token: '0d4b9a52-63a6-4f0e-8a4e-1c6a2f4f7e10' });
+    for (const bought of [outside, ghost]) {
+      const notice = store.fake.notification('SUBSCRIBED', 'INITIAL_BUY', bought.originalTransactionId);
+      assert.deepEqual(await store.notify(notice), RECEIVED);
+      assert.equal(await appleRow(bought.originalTransactionId), null, 'a notice alone gives it to nobody');
+    }
+    // the app's own claim, arriving later, still works
+    const late = await legacyUser('late.claim@iap.example.com');
+    assert.deepEqual((await store.claim(late, outside.jws)).data.results.map((r) => r.outcome), ['claimed']);
+  });
+
+  test('a sandbox notice writes nothing for an account that is not on the sandbox list', async () => {
+    const sy = await legacyUser('sy.sandboxnotice@iap.example.com');
+    const bought = store.fake.buy({ token: sy.user.id, environment: 'Sandbox' });
+    assert.deepEqual(await store.notify(store.fake.notification('SUBSCRIBED', 'INITIAL_BUY', bought.originalTransactionId)), RECEIVED);
+    assert.equal(await appleRow(bought.originalTransactionId), null);
+    assert.deepEqual(await store.runs(sy), NO_ACCESS_ON);
+    assert.equal(store.fake.callsTo('getSubscriptionStatuses').at(-1).args.environment, 'Sandbox');
+  });
+
+  test('a test notice is recorded', async () => {
+    const before = await db.query('select count(*)::int as n from entitlements', []);
+    const calls = store.fake.calls.length;
+    const notice = store.fake.notification('TEST', null, null);
+    assert.deepEqual(await store.notify(notice), RECEIVED);
+    const row = await noticeRow(notice.uuid);
+    assert.deepEqual([row.type, row.subtype, row.environment], ['TEST', null, null]);
+    assert.ok(row.received_at instanceof Date);
+    assert.deepEqual(await db.query('select count(*)::int as n from entitlements', []), before, 'nothing else');
+    assert.equal(store.fake.calls.length, calls, 'and Apple is not asked about anything');
+  });
+
+  test('notices older than thirty days are removed as new ones arrive', async () => {
+    await db.query(`insert into apple_notifications (id, type, received_at) values ('old-notice-1', 'DID_RENEW', now() - interval '31 days'), ('recent-notice-1', 'DID_RENEW', now() - interval '29 days') returning id`, []);
+    await store.notify(store.fake.notification('TEST', null, null));
+    assert.equal(await noticeRow('old-notice-1'), null);
+    assert.ok(await noticeRow('recent-notice-1'));
+  });
+});

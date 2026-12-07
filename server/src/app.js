@@ -3,6 +3,7 @@ import path from 'node:path';
 import { registerAuthRoutes } from './auth/routes.js';
 import { authenticate } from './auth/users.js';
 import { createApple } from './billing/apple/client.js';
+import { registerAppleRoutes } from './billing/apple/notifications.js';
 import { createStripe } from './billing/stripe.js';
 import { registerBillingRoutes } from './billing/webhook.js';
 import { registerEntityRoutes } from './entities/routes.js';
@@ -54,6 +55,7 @@ export function createApp({ db, config, registry, stripe = createStripe(config),
   registerEntityRoutes(router, entities);
   registerFunctionRoutes(router);
   registerBillingRoutes(router);
+  registerAppleRoutes(router);
   registerUploadRoutes(router);
   registerErrorRoutes(router);
   registerWellKnownRoutes(router);
