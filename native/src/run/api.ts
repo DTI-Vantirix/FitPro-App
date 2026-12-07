@@ -139,9 +139,12 @@ export async function fetchMe(token: string): Promise<{ id: string; email: strin
   return { id: data.id, email: typeof data.email === 'string' ? data.email : '' };
 }
 
-/** Permanently deletes the account and, on the server, every record it owns. */
-export async function deleteAccount(token: string, password: string): Promise<void> {
-  await request('DELETE', `${APP_AUTH_URL}/me`, { token, body: { password } });
+/** Permanently deletes the account and, on the server, every record it owns.
+ * `appleSubscription`: a subscription bought in the app was still running. Deleting the
+ * account does not cancel it (only the person can, with Apple), so the screens say so. */
+export async function deleteAccount(token: string, password: string): Promise<{ appleSubscription: boolean }> {
+  const data = record(await request('DELETE', `${APP_AUTH_URL}/me`, { token, body: { password } }));
+  return { appleSubscription: data.apple_subscription === true };
 }
 
 // ---- profile and zones ---------------------------------------------------

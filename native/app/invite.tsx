@@ -3,6 +3,7 @@ import { Redirect, useRouter } from 'expo-router';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useSession } from '../src/auth/session';
 import { useAccessGate } from '../src/access/access-gate';
+import { Paywall } from '../src/billing/ui/Paywall';
 import { Action, AuthHero, Card, ErrorNotice, Field, Screen } from '../src/components/Ui';
 import { colors } from '../src/theme';
 import { type } from '../src/typography';
@@ -10,7 +11,7 @@ import { type } from '../src/typography';
 export default function InviteScreen() {
   const router = useRouter();
   const { accessToken, loadingSession, consentAccepted, forgetSession, sessionError } = useSession();
-  const { status, error: accessError, refresh, redeem } = useAccessGate();
+  const { status, access, error: accessError, refresh, redeem } = useAccessGate();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,6 +20,10 @@ export default function InviteScreen() {
   if (!accessToken) return <Redirect href="/" />;
   if (!consentAccepted) return <Redirect href="/consent" />;
   if (status === 'allowed') return <Redirect href="/home" />;
+  // Where the server sells subscriptions this screen is the paywall (plans, restore, the
+  // website, and the invite code at the bottom). Where it does not, it is the invite
+  // screen below, word for word as it has been.
+  if (status === 'needs_invite' && access?.subscriptions === true) return <Paywall />;
 
   async function redeemCode() {
     setBusy(true);

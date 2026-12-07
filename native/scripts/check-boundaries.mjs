@@ -225,7 +225,11 @@ assert(readFileSync(join(native, 'src/ingestion/manual-import-panel.tsx'), 'utf8
 const payloadSource = readFileSync(join(native, 'src/run/payload.ts'), 'utf8');
 assert(payloadSource.includes("source: 'fitpro'") && !/avg_pace_sec\s*:/.test(payloadSource), 'Run payload must be source "fitpro" and never send server-computed pace.');
 assert(readFileSync(join(native, 'app/run-start.tsx'), 'utf8').includes('Crypto.randomUUID()'), 'external_id must be generated when the run starts.');
-assert(readFileSync(join(native, 'app/settings.tsx'), 'utf8').includes('deleteAccount(accessToken, password)'), 'Native account deletion missing.');
+// Deleting an account lives in one component, used by Settings and by the paywall (someone
+// who has not paid must be able to delete their account too).
+assert(readFileSync(join(native, 'src/account/DeleteAccount.tsx'), 'utf8').includes('deleteAccount(accessToken, password)'), 'Native account deletion missing.');
+assert(readFileSync(join(native, 'app/settings.tsx'), 'utf8').includes('<DeleteAccount') && readFileSync(join(native, 'src/billing/ui/Paywall.tsx'), 'utf8').includes('<DeleteAccount'),
+  'Account deletion must be reachable from Settings and from the paywall.');
 // Store identity (owner, 2026-11-25). A bundle id can never change once the store apps exist.
 assert(cfg.expo.ios.bundleIdentifier === 'com.vantrarun.app' && cfg.expo.android.package === 'com.vantrarun.app', 'Bundle id and package must be com.vantrarun.app.');
 assert(cfg.expo.name === 'VantraRun', 'The app is called VantraRun.');
