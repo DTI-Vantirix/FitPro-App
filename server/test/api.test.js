@@ -3749,7 +3749,7 @@ describe('the admin list says how long the allowance is', () => {
   test('grace_days comes from the server, so the screen never has its own copy', async () => {
     const list = await call('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'list', search: 'nobody-matches-this' } });
     assert.equal(list.status, 200);
-    assert.deepEqual(list.data, { people: [], grace_days: GRACE_DAYS });
+    assert.deepEqual(list.data, { people: [], grace_days: GRACE_DAYS, apple: { ready: false, last_test_notice_at: list.data.apple.last_test_notice_at } });
     assert.equal(GRACE_DAYS, 3);
   });
 });
@@ -4860,5 +4860,110 @@ describe('trial reminder for a trial started in the iPhone app', () => {
     const second = outbox();
     await sweep(second);
     assert.equal(second.to(later.who).length, 1);
+  });
+});
+
+describe('the owner sees Apple subscriptions and can test the connection', () => {
+  let store;
+  const access = (who, body) => store.on('POST', '/api/functions/adminAccess', { token: who.token, body });
+  const find = async (email) => (await access(admin, { action: 'list', search: email })).data.people.find((p) => p.email === email);
+
+  before(async () => {
+    store = await appStore({ apple: { ...TEST_APPLE, sandboxEmails: ['sandy.listed@iap.example.com'] } });
+  });
+  after(async () => {
+    await store?.close();
+  });
+
+  test('the list shows an Apple row with its environment and transaction id', async () => {
+    const paula = await legacyUser('paula.listed@iap.example.com');
+    const bought = store.fake.buy({ token: paula.user.id, plan: 'annual' });
+    await store.claim(paula, bought.jws);
+    const person = await find('paula.listed@iap.example.com');
+    assert.deepEqual([person.allowed, person.reason, person.source, person.plan], [true, 'trial', 'apple', 'annual']);
+    assert.deepEqual(
+      person.entitlements.map(({ id, created_date, expires_at, ...rest }) => rest),
+      [{
+        source: 'apple', status: 'trial', plan: 'annual', granted_by: null, note: null,
+        cancel_at_period_end: false, revoked_by: null, revoked_at: null,
+        external_id: bought.originalTransactionId, environment: 'Production',
+      }]
+    );
+
+    const sandy = await legacyUser('sandy.listed@iap.example.com');
+    const test = store.fake.buy({ token: sandy.user.id, environment: 'Sandbox', trial: false });
+    await store.claim(sandy, test.jws);
+    const [row] = (await find('sandy.listed@iap.example.com')).entitlements;
+    assert.deepEqual([row.source, row.status, row.environment], ['apple', 'active', 'Sandbox']);
+
+    // a refund shows as such
+    store.fake.refund(bought.originalTransactionId);
+    await store.sync(bought.originalTransactionId);
+    const [refunded] = (await find('paula.listed@iap.example.com')).entitlements;
+    assert.deepEqual([refunded.status, refunded.note], ['revoked', 'Refunded by Apple']);
+    // rows from other sources carry no environment
+    const anyone = (await access(admin, { action: 'list' })).data.people.flatMap((p) => p.entitlements).filter((e) => e.source !== 'apple');
+    assert.ok(anyone.length > 0 && anyone.every((e) => !('environment' in e)));
+  });
+
+  test('revoke refuses an Apple row', async () => {
+    const vic = await legacyUser('vic.norevoke@iap.example.com');
+    const bought = store.fake.buy({ token: vic.user.id });
+    await store.claim(vic, bought.jws);
+    const row = await appleRow(bought.originalTransactionId);
+    assert.deepEqual(await access(admin, { action: 'revoke', entitlement_id: row.id }), {
+      status: 400, data: { error: 'Paid subscriptions are cancelled with the payment provider.' },
+    });
+    assert.equal((await appleRow(bought.originalTransactionId)).status, 'trial');
+    assert.equal((await store.runs(vic)).status, 200);
+  });
+
+  test('apple_check is for admins only', async () => {
+    const invited = await invitedUser('ina.notadmin@iap.example.com');
+    const closed = await legacyUser('clo.closed@iap.example.com');
+    const calls = store.fake.calls.length;
+    assert.deepEqual(await access(invited, { action: 'apple_check' }), { status: 403, data: { error: 'Admins only' } });
+    assert.deepEqual(await access(closed, { action: 'apple_check' }), NO_ACCESS_ON);
+    assert.equal(store.fake.calls.length, calls);
+
+    const ok = await access(admin, { action: 'apple_check' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.deepEqual(Object.keys(ok.data).sort(), ['ok', 'token']);
+    assert.equal(ok.data.ok, true);
+    assert.equal(typeof ok.data.token, 'string');
+    assert.deepEqual(store.fake.callsTo('requestTestNotification').at(-1).args, { environment: 'Sandbox' }, 'the sandbox unless asked otherwise');
+    await access(admin, { action: 'apple_check', environment: 'Production' });
+    assert.deepEqual(store.fake.callsTo('requestTestNotification').at(-1).args, { environment: 'Production' });
+    assert.equal((await access(admin, { action: 'apple_check', environment: 'Xcode' })).status, 400);
+    // a server without the keys has nothing to check
+    const none = await call('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'apple_check' } });
+    assert.deepEqual(none, { status: 503, data: { error: 'The Apple in-app purchase keys are not set on this server.' } });
+  });
+
+  test("apple_check reports Apple's error code and nothing else", async () => {
+    store.fake.failNext('requestTestNotification', 1, { status: 401 });
+    assert.deepEqual(await access(admin, { action: 'apple_check' }), { status: 502, data: { error: 'Apple did not accept the request: 401.' } });
+    store.fake.failNext('requestTestNotification', 1, { status: 404, code: 4040008 });
+    assert.deepEqual(await access(admin, { action: 'apple_check' }), { status: 502, data: { error: 'Apple did not accept the request: 4040008.' } });
+    store.fake.failNext('requestTestNotification');
+    assert.deepEqual(await access(admin, { action: 'apple_check' }), { status: 502, data: { error: 'Apple did not accept the request: no answer.' } });
+  });
+
+  test('the list says when the last test notice arrived', async () => {
+    await db.query(`delete from apple_notifications where type = 'TEST' returning id`, []);
+    const before = await access(admin, { action: 'list', search: 'nobody-by-this-name' });
+    assert.deepEqual(before.data, { people: [], grace_days: GRACE_DAYS, apple: { ready: true, last_test_notice_at: null } });
+
+    const sent = Date.now();
+    assert.equal((await store.notify(store.fake.notification('TEST', null, null))).status, 200);
+    // another kind of notice does not count
+    assert.equal((await store.notify(store.fake.notification('SUMMARY', null, null))).status, 200);
+    const after = await access(admin, { action: 'list', search: 'nobody-by-this-name' });
+    const at = new Date(after.data.apple.last_test_notice_at).getTime();
+    assert.ok(at >= sent - 5000 && at <= Date.now() + 5000, after.data.apple.last_test_notice_at);
+
+    // a server without the keys says so
+    const plain = await call('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'list', search: 'nobody-by-this-name' } });
+    assert.equal(plain.data.apple.ready, false);
   });
 });

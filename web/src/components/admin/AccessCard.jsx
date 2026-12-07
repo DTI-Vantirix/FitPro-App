@@ -13,13 +13,15 @@ function reasonLabel(person) {
   if (person.reason === 'admin') return 'Admin';
   if (person.reason === 'invite') return 'Invite code';
   if (person.reason === 'granted') return 'Granted by you';
+  // Bought in the iPhone app (Apple) rather than on the website.
+  const where = person.source === 'apple' ? ', iPhone app' : '';
   if (person.reason === 'trial') {
     const plan = PLAN_NAMES[person.plan];
-    return plan ? `Trial (${plan})` : 'Trial';
+    return `${plan ? `Trial (${plan})` : 'Trial'}${where}`;
   }
   if (person.reason === 'subscription') {
     const plan = PLAN_NAMES[person.plan];
-    return plan ? `Subscribed (${plan})` : 'Subscribed';
+    return `${plan ? `Subscribed (${plan})` : 'Subscribed'}${where}`;
   }
   return 'Has access';
 }
@@ -39,12 +41,25 @@ const day = (value) => new Date(value).toLocaleDateString();
 // Where a paid subscription stands, in plain words.
 function paidLine(entitlement, graceDays) {
   const { status } = entitlement;
-  if (status === 'revoked') return `${entitlement.note === 'Refunded' ? 'Refunded' : 'Ended'} ${day(entitlement.expires_at)}`;
+  if (status === 'revoked') {
+    if (entitlement.note === 'Refunded by Apple') return `Refunded by Apple ${day(entitlement.expires_at)}`;
+    return `${entitlement.note === 'Refunded' ? 'Refunded' : 'Ended'} ${day(entitlement.expires_at)}`;
+  }
   if (status === 'expired') return `Ended ${day(entitlement.expires_at)}`;
   if (status === 'grace') return `Payment failed, access until ${day(endOf(entitlement) + graceDays * DAY_MS)}`;
   if (entitlement.cancel_at_period_end) return `Ends ${day(entitlement.expires_at)}`;
   return `${status === 'trial' ? 'Trial ends' : 'Renews'} ${day(entitlement.expires_at)}`;
 }
+
+// Two live subscriptions on one account: which one the owner refunds.
+function duplicateLine(live) {
+  const stores = new Set(live.map((entitlement) => entitlement.source));
+  return stores.has('stripe') && stores.has('apple')
+    ? 'Two subscriptions (website and iPhone app): refund the website one in Stripe'
+    : 'Two subscriptions: refund one in Stripe';
+}
+
+const dayAndTime = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 const PASS_NAMES = { invite: 'invite code access', admin: 'free access' };
 const isRemovedPass = (entitlement) => PASS_NAMES[entitlement.source] && entitlement.status === 'revoked' && entitlement.revoked_by;
@@ -54,6 +69,8 @@ const messageOf = (err, fallback) => err?.response?.data?.error || fallback;
 export default function AccessCard() {
   const [people, setPeople] = useState(null);
   const [graceDays, setGraceDays] = useState(0);
+  // Apple in-app purchase: whether the server has the keys, and when Apple's last test notice arrived.
+  const [apple, setApple] = useState(null);
   const [search, setSearch] = useState('');
   const [email, setEmail] = useState('');
   const [note, setNote] = useState('');
@@ -69,6 +86,7 @@ export default function AccessCard() {
     // a slower, older search must not replace a newer one
     if (request === latest.current) {
       setGraceDays(Number(res.data?.grace_days) || 0);
+      setApple(res.data?.apple || null);
       setPeople(res.data?.people || []);
     }
   };
@@ -118,6 +136,16 @@ export default function AccessCard() {
       setConfirming(null);
       await load(search);
     }, 'Could not remove that access.');
+
+  // Asks Apple to send a test notice to the address set in App Store Connect. It arrives a
+  // little later, so the list is read again after a few seconds to show the time.
+  const checkApple = () =>
+    run(async () => {
+      await api.functions.invoke('adminAccess', { action: 'apple_check' });
+      setNotice('Apple was asked for a test notice. It can take a minute to arrive.');
+      setTimeout(() => load(search).catch(() => {}), 5000);
+      setTimeout(() => load(search).catch(() => {}), 20000);
+    }, 'Could not ask Apple for a test notice.');
 
   if (people === false) return null;
   const rows = people || [];
@@ -207,11 +235,14 @@ export default function AccessCard() {
                     <td className="px-3 py-2">
                       <span className={person.allowed ? '' : 'text-muted-foreground'}>{reasonLabel(person)}</span>
                       {paid.filter((entitlement) => isLivePaid(entitlement, graceDays)).length >= 2 && (
-                        <span className="block text-[10px] font-semibold text-destructive">Two subscriptions: refund one in Stripe</span>
+                        <span className="block text-[10px] font-semibold text-destructive">
+                          {duplicateLine(paid.filter((entitlement) => isLivePaid(entitlement, graceDays)))}
+                        </span>
                       )}
                       {paid.map((entitlement) => (
                         <span key={entitlement.id} className="block text-[10px] text-muted-foreground">
                           {paidLine(entitlement, graceDays)}
+                          {entitlement.environment === 'Sandbox' && <span className="ml-1 rounded border border-border px-1 text-[9px]">Test purchase</span>}
                           {entitlement.external_id && <span className="num block break-all text-[9px]">{entitlement.external_id}</span>}
                         </span>
                       ))}
@@ -267,6 +298,21 @@ export default function AccessCard() {
       )}
       {rows.length >= 200 && (
         <p className="text-[10px] text-muted-foreground">Showing the newest 200 accounts. Search by email to find anyone else.</p>
+      )}
+      {apple?.ready && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={checkApple}
+            className="rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          >
+            Send a test notice from Apple
+          </button>
+          <p className="text-[10px] text-muted-foreground">
+            {apple.last_test_notice_at ? `Last test notice received ${dayAndTime(apple.last_test_notice_at)}` : 'No test notice received yet'}
+          </p>
+        </div>
       )}
     </section>
   );
