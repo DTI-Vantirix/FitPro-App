@@ -108,13 +108,16 @@ export const str = (value: unknown): string | null => (typeof value === 'string'
 
 // ---- account -------------------------------------------------------------
 
-export async function register(input: { email: string; password: string; fullName: string; inviteCode: string }): Promise<void> {
+/** Creates the account. The invite code is sent only when one was typed: a server that
+ * sells subscriptions needs none, and one that does not refuses the sign-up without it. */
+export async function register(input: { email: string; password: string; fullName: string; inviteCode?: string }): Promise<void> {
+  const inviteCode = (input.inviteCode ?? '').trim().toUpperCase();
   await request('POST', `${APP_AUTH_URL}/register`, {
     body: {
       email: input.email.trim(),
       password: input.password,
       ...(input.fullName.trim() ? { full_name: input.fullName.trim() } : {}),
-      invite_code: input.inviteCode.trim().toUpperCase(),
+      ...(inviteCode ? { invite_code: inviteCode } : {}),
     },
   });
 }

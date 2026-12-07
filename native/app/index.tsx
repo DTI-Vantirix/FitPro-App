@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Redirect, useRouter } from 'expo-router';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
+import { takeStillBilled } from '../src/account/deleted-notice';
 import { login, resendSmsMfa, verifyMfa, type MfaChallenge, type MfaMethod } from '../src/auth/auth-api';
 import { useSession } from '../src/auth/session';
-import { Action, AuthHero, Card, ErrorNotice, Field, Screen } from '../src/components/Ui';
+import { getAuthOptions } from '../src/billing/api';
+import { DELETED_STILL_BILLED } from '../src/billing/paywall-model';
+import { APPLE_MANAGE_URL } from '../src/billing/products';
+import { Action, AuthHero, Card, ErrorNotice, Field, Notice, Screen } from '../src/components/Ui';
 import { colors } from '../src/theme';
 import { type } from '../src/typography';
 
@@ -17,6 +21,17 @@ export default function SignIn() {
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Does the server sell subscriptions (so an account can be made without a code)? Asked
+  // once; until it answers, and if it cannot be asked, the wording is the invite-only one.
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void getAuthOptions().then((options) => { if (live) setOpen(options.subscriptions); });
+    return () => { live = false; };
+  }, []);
+  // An account that was just deleted still had a subscription bought in the app. Said once.
+  const [stillBilled, setStillBilled] = useState(false);
+  useEffect(() => { if (takeStillBilled()) setStillBilled(true); }, []);
 
   if (loadingSession) {
     return <View style={styles.loading}><ActivityIndicator color={colors.accent} /></View>;
@@ -92,13 +107,17 @@ export default function SignIn() {
       <AuthHero title={challenge ? 'Verify it is you' : 'Welcome back'}
         subtitle={challenge ? 'Enter the code from your second sign-in step.' : 'Sign in to your account.'} />
       <ErrorNotice message={error ?? sessionError} />
+      {stillBilled && <>
+        <Notice>{DELETED_STILL_BILLED}</Notice>
+        <Action label="Open subscriptions" onPress={() => { void Linking.openURL(APPLE_MANAGE_URL).catch(() => {}); }} secondary />
+      </>}
       <Card style={styles.card}>
         {!challenge ? (
           <>
             <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" placeholder="you@example.com" />
             <Field label="Password" value={password} onChangeText={setPassword} secure />
             <Action label="Sign in" onPress={attemptLogin} busy={busy} disabled={!email.trim() || !password} />
-            <Action label="Create an account with an invite code" onPress={() => router.push('/signup')} variant="ghost" />
+            <Action label={open ? 'Create an account' : 'Create an account with an invite code'} onPress={() => router.push('/signup')} variant="ghost" />
           </>
         ) : (
           <>
@@ -113,7 +132,7 @@ export default function SignIn() {
           </>
         )}
       </Card>
-      {!challenge && <Text style={[type.small, styles.note]}>VantraRun is invite-only for now. Sign in with your email and password, or create an account with the code you were given.</Text>}
+      {!challenge && !open && <Text style={[type.small, styles.note]}>VantraRun is invite-only for now. Sign in with your email and password, or create an account with the code you were given.</Text>}
       <Text style={[type.small, styles.note]}>Your sign-in is kept in secure storage on this phone. No tracking.</Text>
     </Screen>
   );
