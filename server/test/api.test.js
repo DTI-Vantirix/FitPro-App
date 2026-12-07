@@ -5075,3 +5075,43 @@ describe('your data: an account with an Apple subscription', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------- Apple: fixes after review
+describe('Apple subscriptions: after the review', () => {
+  let store;
+  before(async () => {
+    store = await appStore();
+  });
+  after(async () => {
+    await store?.close();
+  });
+
+  test('a product that is not one of ours opens nothing, and closes a row that was open', async () => {
+    const UNKNOWN = 'com.vantrarun.app.lifetime';
+    // never seen before: no row, no access
+    const una = await legacyUser('una.unknownproduct@iap.example.com');
+    const strange = store.fake.buy({ token: una.user.id, trial: false });
+    store.fake.set(strange.originalTransactionId, { transaction: { productId: UNKNOWN } });
+    const res = await store.claim(una, store.fake.signedTransaction(strange.originalTransactionId));
+    assert.deepEqual(res.data.results.map((r) => r.outcome), ['invalid']);
+    assert.equal(res.data.allowed, false);
+    assert.equal(await appleRow(strange.originalTransactionId), null);
+    assert.deepEqual(await store.runs(una), NO_ACCESS_ON);
+
+    // an open subscription whose product changes to one we do not know stops counting
+    const kai = await legacyUser('kai.knownthenunknown@iap.example.com');
+    const { originalTransactionId: id, jws } = store.fake.buy({ token: kai.user.id, trial: false });
+    await store.claim(kai, jws);
+    assert.equal((await store.runs(kai)).status, 200);
+    store.fake.set(id, { transaction: { productId: UNKNOWN } });
+    const synced = await store.sync(id);
+    assert.equal(synced.outcome, 'not_found');
+    const row = await appleRow(id);
+    assert.deepEqual([row.status, row.plan, row.user_id], ['expired', 'monthly', kai.user.id], 'the row is ended, not deleted');
+    assert.deepEqual(await store.runs(kai), NO_ACCESS_ON);
+    // back on a product of ours: Apple's answer is copied again
+    store.fake.set(id, { transaction: { productId: 'com.vantrarun.app.annual' } });
+    assert.equal((await store.sync(id)).outcome, 'written');
+    assert.deepEqual([(await appleRow(id)).status, (await appleRow(id)).plan], ['active', 'annual']);
+  });
+});

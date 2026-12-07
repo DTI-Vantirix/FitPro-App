@@ -497,12 +497,15 @@ describe("from Apple's answer to an entitlement row", () => {
     assert.equal(map(1, { inAppOwnershipType: undefined }), null);
   });
 
-  test('an unknown product gives no plan, and a warning', () => {
-    const warnings = [];
-    const row = entitlementFromApple({ status: 1, transaction: transaction({ productId: 'com.vantrarun.app.lifetime' }), renewal: renewal() }, NOW, { warn: (m) => warnings.push(m) });
-    assert.equal(row.plan, null);
-    assert.equal(row.status, 'active');
-    assert.equal(warnings.length, 1);
+  test('a product that is not one of ours gives nothing, and a warning', () => {
+    for (const status of [1, 2, 3, 4, 5]) {
+      const warnings = [];
+      const row = entitlementFromApple({ status, transaction: transaction({ productId: 'com.vantrarun.app.lifetime' }), renewal: renewal() }, NOW, { warn: (m) => warnings.push(m) });
+      assert.equal(row, null, `status ${status}: an unknown product must never become access`);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /com.vantrarun.app.lifetime/);
+    }
+    assert.equal(entitlementFromApple({ status: 1, transaction: transaction({ productId: undefined }), renewal: renewal() }, NOW, quiet), null);
   });
 
   test('the owner token is lower-cased, and anything that is not a UUID is no token', () => {

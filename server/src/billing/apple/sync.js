@@ -42,8 +42,13 @@ export function entitlementFromApple({ status, transaction, renewal }, now = new
   // A copy shared through Family Sharing is not a purchase by this person. It stays off on both products.
   if (transaction.inAppOwnershipType !== 'PURCHASED') return null;
 
+  // A product that is not one of our two plans never becomes access: a row with no plan
+  // would open the whole product for something we do not sell. Nothing is written.
   const plan = planForProduct(transaction.productId);
-  if (!plan) log.warn(`[billing] Apple subscription ${id} is for a product that is not one of ours (${transaction.productId || 'none'})`);
+  if (!plan) {
+    log.warn(`[billing] Apple subscription ${id} is for a product that is not one of ours (${transaction.productId || 'none'}); nothing written`);
+    return null;
+  }
   const token = typeof transaction.appAccountToken === 'string' ? transaction.appAccountToken.toLowerCase() : '';
   const row = {
     external_id: id,
@@ -153,7 +158,7 @@ async function writeSubscription(db, config, next, presentedBy) {
       return { outcome: others ? 'other_account' : 'sandbox_refused', userId: owner.id, row, was };
     }
 
-    const plan = next.plan ?? existing?.plan ?? null;
+    const plan = next.plan;
     const unchanged =
       existing &&
       existing.user_id === owner.id &&
@@ -240,7 +245,19 @@ export function syncAppleSubscription(db, apple, config, { originalTransactionId
     const renewal = typeof item.signedRenewalInfo === 'string' ? verified(item.signedRenewalInfo, config, 'renewal information') : null;
 
     const next = entitlementFromApple({ status: item.status, transaction, renewal });
-    if (!next) return nothing;
+    if (!next) {
+      // The subscription is now on a product that is not one of ours. A row written while
+      // it was must not keep the account open on the strength of that older answer: it is
+      // ended (kept, not deleted, so a later answer about a product of ours revives it).
+      if (!planForProduct(transaction.productId)) {
+        await db.query(
+          `update entitlements set status = 'expired', cancel_at_period_end = false, updated_date = now()
+            where source = 'apple' and external_id = $1 and status in ('trial', 'active', 'grace') returning id`,
+          [id]
+        );
+      }
+      return nothing;
+    }
     return writeSubscription(db, config, next, presentedBy);
   });
 }
