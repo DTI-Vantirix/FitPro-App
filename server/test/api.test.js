@@ -399,7 +399,7 @@ describe('invite access', () => {
     assert.match(codes[0].code, /^FP-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
 
     assert.deepEqual((await call('POST', '/api/functions/inviteAccess', { token: nina.token, body: { action: 'status' } })).data, {
-      allowed: false, reason: null, source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false,
+      allowed: false, reason: null, source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false, renews: false, free_pass: false,
     });
     const wrong = await call('POST', '/api/functions/inviteAccess', { token: nina.token, body: { action: 'redeem', code: 'FP-NOPE-NOPE' } });
     assert.equal(wrong.data.allowed, false);
@@ -415,7 +415,7 @@ describe('invite access', () => {
     assert.match(reuse.data.error, /already been used/);
 
     assert.deepEqual((await call('POST', '/api/functions/inviteAccess', { token: admin.token, body: {} })).data, {
-      allowed: true, admin: true, reason: 'admin', source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false,
+      allowed: true, admin: true, reason: 'admin', source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false, renews: false, free_pass: false,
     });
   });
 
@@ -796,7 +796,7 @@ describe('the server refuses product calls without access', () => {
     const status = await fn(mia, 'inviteAccess', { action: 'status' });
     assert.deepEqual(status, {
       status: 200,
-      data: { allowed: false, reason: null, source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false },
+      data: { allowed: false, reason: null, source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false, renews: false, free_pass: false },
     });
   });
 
@@ -807,7 +807,7 @@ describe('the server refuses product calls without access', () => {
     assert.deepEqual(redeem, { status: 200, data: { allowed: true } });
     const status = await fn(mia, 'inviteAccess', { action: 'status' });
     assert.deepEqual(status.data, {
-      allowed: true, reason: 'invite', source: 'invite', plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false,
+      allowed: true, reason: 'invite', source: 'invite', plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false, renews: false, free_pass: true,
     });
 
     const calls = productCalls(mia, { run: run.id, zone: zone.id });
@@ -878,7 +878,7 @@ describe('the server refuses product calls without access', () => {
     assert.equal((await fn(boss, 'adminInviteCodes', { action: 'list' })).status, 200);
     assert.equal((await fn(boss, 'ingestActivity', { ...upload, external_id: 'fp-boss-0001' })).status, 200);
     assert.deepEqual((await fn(boss, 'inviteAccess', { action: 'status' })).data, {
-      allowed: true, admin: true, reason: 'admin', source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false,
+      allowed: true, admin: true, reason: 'admin', source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false, renews: false, free_pass: false,
     });
   });
 
@@ -927,7 +927,7 @@ describe('sign-up needs a code', () => {
     const gina = await signUpWith('gina@example.com', `  ${code.toLowerCase()} `);
     const status = await call('POST', '/api/functions/inviteAccess', { token: gina.token, body: { action: 'status' } });
     assert.deepEqual(status.data, {
-      allowed: true, reason: 'invite', source: 'invite', plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false,
+      allowed: true, reason: 'invite', source: 'invite', plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: false, renews: false, free_pass: true,
     });
     const [row] = await db.query('select status, used_by_email from invite_codes where code = $1', [code]);
     assert.deepEqual({ ...row }, { status: 'used', used_by_email: 'gina@example.com' });
@@ -1061,7 +1061,7 @@ describe('sign-up when subscriptions are on', () => {
 
     const status = await on('POST', '/api/functions/inviteAccess', { token, body: { action: 'status' } });
     assert.deepEqual(status.data, {
-      allowed: false, reason: null, source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: true,
+      allowed: false, reason: null, source: null, plan: null, expires_at: null, cancel_at_period_end: false, subscriptions: true, renews: false, free_pass: false,
     });
     assert.deepEqual(await on('POST', '/api/entities/Run/query', { token, body: {} }), NO_ACCESS);
     assert.deepEqual(await on('POST', '/api/entities/Run', { token, body: { distance_mi: 1, duration_sec: 600 } }), NO_ACCESS);
@@ -2535,7 +2535,7 @@ describe('when the webhook is late', () => {
     const before = listCalls(store.fake, customer);
     const status = await store.access(lola);
     assert.equal(status.status, 200);
-    assert.deepEqual(Object.keys(status.data).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'plan', 'reason', 'source', 'subscriptions'], 'the shape the phone knows');
+    assert.deepEqual(Object.keys(status.data).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'free_pass', 'plan', 'reason', 'renews', 'source', 'subscriptions'], 'the shape the phone knows');
     assert.deepEqual([status.data.allowed, status.data.reason, status.data.source], [true, 'subscription', 'stripe']);
     const [row] = await stripeRows(lola);
     assert.ok(new Date(row.expires_at).getTime() > Date.now() + 24 * 24 * 60 * 60 * 1000, 'the row has the new end date');
@@ -4654,7 +4654,7 @@ describe("when Apple's notice is late", () => {
     assert.equal((await store.runs(who)).status, 200);
     assert.equal(asked(id), 1);
     // the shape of the answer is the one the phone has always had
-    assert.deepEqual(Object.keys(res.data).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'plan', 'reason', 'source', 'subscriptions']);
+    assert.deepEqual(Object.keys(res.data).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'free_pass', 'plan', 'reason', 'renews', 'source', 'subscriptions']);
 
     // closed again, and asked again within five minutes: Apple is not called a second time
     store.fake.set(id, { status: 2, transaction: { expiresDate: Date.now() - 1000 } });
@@ -5354,5 +5354,49 @@ describe('Apple subscriptions: after the review', () => {
       assert.equal(res.status, 200);
       assert.deepEqual(store.fake.callsTo('requestTestNotification').at(-1).args, { environment });
     }
+  });
+
+  test('the access status says whether the subscription renews, and whether a free pass stands behind it', async () => {
+    const status = async (who) => (await store.access(who)).data;
+    const flags = (data) => [data.allowed, data.renews, data.free_pass];
+
+    // paid up and set to renew
+    const ren = await legacyUser('ren.offlinerenews@iap.example.com');
+    const { originalTransactionId: id, jws } = store.fake.buy({ token: ren.user.id, trial: false });
+    await store.claim(ren, jws);
+    assert.deepEqual(flags(await status(ren)), [true, true, false]);
+    // a trial that will convert renews too
+    const tri = await legacyUser('tri.offlinetrial@iap.example.com');
+    const trial = store.fake.buy({ token: tri.user.id });
+    await store.claim(tri, trial.jws);
+    assert.deepEqual(flags(await status(tri)), [true, true, false]);
+
+    // cancelled: it runs to the end of the period and does not renew
+    store.fake.set(id, { renewal: { autoRenewStatus: 0 } });
+    await store.sync(id);
+    assert.deepEqual(flags(await status(ren)), [true, false, false]);
+    // a payment being retried: not a renewal anyone can count on
+    store.fake.set(id, { status: 3, transaction: { expiresDate: Date.now() - DAY_MS }, renewal: { autoRenewStatus: 1 } });
+    await store.sync(id);
+    assert.deepEqual(flags(await status(ren)), [true, false, false]);
+
+    // a free pass as well as the subscription: the paid one is still the one reported, and the pass is said
+    await db.tx((tx) => grantFree(tx, { userId: ren.user.id, source: 'admin', grantedBy: 'owner@example.com' }));
+    const both = await status(ren);
+    assert.deepEqual([both.source, both.reason, ...flags(both)], ['apple', 'subscription', true, false, true]);
+    // a pass that was taken back no longer counts
+    await db.query(`update entitlements set status = 'revoked' where user_id = $1 and source = 'admin' returning id`, [ren.user.id]);
+    assert.equal((await status(ren)).free_pass, false);
+
+    // an invite code alone, and nobody
+    const inv = await invitedUser('inv.offlinepass@iap.example.com');
+    assert.deepEqual(flags(await status(inv)), [true, false, true]);
+    const closed = await legacyUser('clo.offlineclosed@iap.example.com');
+    assert.deepEqual(flags(await status(closed)), [false, false, false]);
+    // an admin passes by role: no row, no end date
+    const boss = await status(admin);
+    assert.deepEqual([boss.admin, boss.expires_at, boss.renews, boss.free_pass], [true, null, false, false]);
+    // the fields the phone already read are all still there
+    assert.deepEqual(Object.keys(both).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'free_pass', 'plan', 'reason', 'renews', 'source', 'subscriptions']);
   });
 });

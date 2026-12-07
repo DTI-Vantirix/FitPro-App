@@ -175,22 +175,46 @@ await test('at most ten transactions go in one call', async () => {
   assert.equal(store.finished.length, 23);
 });
 
-await test('offline access ends three days after the paid period, and never for a free pass', async () => {
+await test('offline access: thirty days past a period that renews, three past one that does not, no limit with a free pass', async () => {
   const now = Date.parse('2026-12-04T12:00:00Z');
   const DAY = 24 * 60 * 60 * 1000;
   const iso = (ms) => new Date(ms).toISOString();
+  const end = now + 10 * DAY;
+
   // what is remembered after an allowed answer
-  assert.equal(flow.allowedUntil({ allowed: true, reason: 'subscription', expires_at: iso(now + 10 * DAY) }), iso(now + 13 * DAY));
+  // set to renew: Apple or Stripe will very likely have taken the next payment by the time the period ends
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'subscription', expires_at: iso(end), cancel_at_period_end: false, renews: true }), iso(end + 30 * DAY));
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'trial', expires_at: iso(end), renews: true }), iso(end + 30 * DAY));
+  // cancelled, or a payment being retried: the server's own three days and no more
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'subscription', expires_at: iso(end), cancel_at_period_end: true, renews: false }), iso(end + 3 * DAY));
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'subscription', expires_at: iso(end), renews: false }), iso(end + 3 * DAY));
+  // a server that does not say (older than this rule): the cautious three days
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'subscription', expires_at: iso(end) }), iso(end + 3 * DAY));
+  // `renews` never overrides a cancellation the same answer reports
+  assert.equal(flow.allowedUntil({ allowed: true, expires_at: iso(end), cancel_at_period_end: true, renews: true }), iso(end + 3 * DAY));
+  // a free pass behind the subscription: no limit at all, whatever the paid period says
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'subscription', source: 'apple', expires_at: iso(end), renews: false, free_pass: true }), null);
+  assert.equal(flow.allowedUntil({ allowed: true, reason: 'invite', expires_at: null, free_pass: true }), null);
+  // a free pass or an admin on its own has no end date
   assert.equal(flow.allowedUntil({ allowed: true, reason: 'invite', expires_at: null }), null);
   assert.equal(flow.allowedUntil({ allowed: true, admin: true }), null);
   assert.equal(flow.allowedUntil({ allowed: true, expires_at: 'not a date' }), null);
 
-  const paidUntil = now - 2 * DAY; // the period ended two days ago
-  const cache = { allowedUntil: flow.allowedUntil({ allowed: true, expires_at: iso(paidUntil) }) };
+  // a runner at a trailhead, no signal, the day after a monthly renewal the phone never heard about
+  const renewedYesterday = now - 1 * DAY;
+  const renewing = { allowedUntil: flow.allowedUntil({ allowed: true, expires_at: iso(renewedYesterday), renews: true }) };
+  assert.equal(flow.offlineAllowed(renewing, now), true);
+  assert.equal(flow.offlineAllowed(renewing, renewedYesterday + 4 * DAY), true, 'past the three days: still open');
+  assert.equal(flow.offlineAllowed(renewing, renewedYesterday + 30 * DAY - 1000), true);
+  assert.equal(flow.offlineAllowed(renewing, renewedYesterday + 30 * DAY + 1000), false, 'thirty days with no word from the server: closed until it is asked');
+
+  // cancelled: three days after the paid period and no longer
+  const paidUntil = now - 2 * DAY;
+  const cache = { allowedUntil: flow.allowedUntil({ allowed: true, expires_at: iso(paidUntil), cancel_at_period_end: true, renews: false }) };
   assert.equal(flow.offlineAllowed(cache, now), true, 'two days after the paid period: still open');
   assert.equal(flow.offlineAllowed(cache, paidUntil + 3 * DAY - 1000), true);
   assert.equal(flow.offlineAllowed(cache, paidUntil + 3 * DAY + 1000), false, 'three days after: closed until the server says otherwise');
-  // a free pass or an admin has no end
+  // no limit
   assert.equal(flow.offlineAllowed({ allowedUntil: null }, now + 3650 * DAY), true);
   // nothing remembered: a sign-in that passed the check before this rule existed
   assert.equal(flow.offlineAllowed(null, now), true);

@@ -374,7 +374,7 @@ against Apple yet: every test uses a fake (see "Not verified" below).
 - *The website's paywall shows the Apple screen for any Apple subscription on record*
   when the account is closed, not only one in `grace`: the server refuses checkout in
   the same cases, so offering plans there would only lead to a refusal.
-- *Offline use on the phone.* What the server last said is kept with the sign-in. With
+- *Offline use on the phone* (the lengths were changed after review, see below). What the server last said is kept with the sign-in. With
   nothing kept (a sign-in from before this build) the phone behaves as before. A "no" is
   remembered only where the server sells subscriptions, so an invite-only server behaves
   exactly as it did.
@@ -390,6 +390,51 @@ against Apple yet: every test uses a fake (see "Not verified" below).
   once the check answers.
 - *Apple's refund sheet* is reached by `beginRefundRequestIOS`, which exists in 6.7.2. The
   button is on the developer screen and only in a development build.
+
+**2026-12-06 — Changed after an independent review of stage 3.** Each has a test that
+failed before the change.
+
+- *Offline use on the phone: 30 days when the subscription renews, no limit behind a free
+  pass. A deliberate change from the plan,* which bounded offline use at the paid period
+  plus 3 days for every subscriber. That locks out someone who is paid up: a runner at a
+  trailhead with no signal, the morning after a monthly renewal the phone has not heard
+  about, would be refused a product they are paying for. Now: when the last answer said
+  the subscription renews (trial or active, not cancelled), offline use lasts to the end
+  of the paid period plus 30 days; when it is cancelled or a payment is being retried,
+  plus 3 days as before; when the account also holds an invite code or a free pass, no
+  limit. The server says both (`renews`, `free_pass` in the `inviteAccess` status). What
+  it costs: someone whose renewal failed and who then keeps the phone offline can record
+  runs for up to 30 days; none of them upload until they pay, because the server checks
+  every upload.
+- *"Apple does not know this subscription" is "not yet" for a day.* When Apple's API
+  answers not-found for a subscription a signed transaction names, in the environment
+  that transaction names, and the purchase is under 24 hours old, the claim answers 503
+  (the phone keeps the transaction and sends it again) and the notice answers 503 (Apple
+  sends it again). Older than that it is final, as before. The age is the transaction's
+  `purchaseDate`, or its `signedDate` when there is none.
+- *A product that is not one of ours never becomes access.* Nothing is written for it. A
+  row that was open for the same subscription (its product changed to one we do not
+  know) is set to `expired`, kept rather than deleted, so a later answer about one of our
+  products revives it. Chosen as the safest: no access on the strength of an older answer.
+- *Refused notices are logged*, at most one line a minute per kind, saying whether the
+  signature was bad or the notice was Apple's but for another app id or bundle id, and
+  never anything of the notice. The admin's test notice is asked for in the sandbox and
+  in Production, and the card shows each: only a Production notice is checked against
+  `APPLE_APP_ID`.
+- *Payment-failed wording only for a payment that failed.* On the website and the phone
+  the "Apple could not take your last payment" screen is shown only when the Apple row is
+  `grace`. Any other Apple row on a closed account (a stale copy Apple could not be asked
+  about) gets the ordinary paywall, and website checkout asks Apple first and then sells
+  only if the subscription is neither live nor in a payment retry. The phone shows
+  Restore purchases in every closed state.
+- *Lock order.* A sync locks the accounts that could own a subscription before the
+  subscription's row, the order account deletion uses, so the two cannot deadlock.
+- *The overdue sweep asks about the most recently lapsed first*, so a lost renewal is
+  repaired before long-running payment retries are looked at again.
+- *A buy cannot hang.* On the phone a purchase with no word from Apple is given up after
+  five minutes with a sentence pointing to Restore purchases, the purchase is also read
+  from the library's direct answer when it gives one, and an error event that names
+  another product does not fail the buy in progress.
 
 **`expo-iap` 6.7.2 against the plan's table (installed typings, 6 December 2026).** Every
 name the plan lists exists and type-checks as used: `initConnection`, `fetchProducts`

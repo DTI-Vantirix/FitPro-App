@@ -81,7 +81,9 @@ token and returns the user.
     "plan": "monthly"|"annual"|null,
     "expires_at": "<ISO>"|null,      // end of the paid period; null for free passes
     "cancel_at_period_end": true|false,
-    "subscriptions": true|false      // the server's SUBSCRIPTIONS setting
+    "subscriptions": true|false,     // the server's SUBSCRIPTIONS setting
+    "renews": true|false,            // the subscription reported is running and set to renew
+    "free_pass": true|false          // the account also holds a live invite code or free pass
   }
   ```
 
@@ -130,8 +132,20 @@ not allowed.
 The app asks for the access status again, without showing "checking", when a reply is
 the `no_access` refusal above, and when it comes to the foreground (always when it has
 no access; at most once a minute when it has). With no signal, a sign-in that passed the
-check on this phone may still start a run until three days after the `expires_at` it
-last saw (for ever with a free pass, whose `expires_at` is `null`). Runs recorded then
+check on this phone may still start a run for a time worked out from the last allowed
+answer it saw:
+
+| The last answer said | Offline use lasts |
+| --- | --- |
+| `free_pass: true`, or `expires_at: null` (an invite code, a free pass, an admin) | no limit |
+| `renews: true` (a trial or paid period, not cancelled, no payment being retried) | 30 days past `expires_at` |
+| anything else with an `expires_at` (cancelled, a payment being retried, or a server that sends no `renews`) | 3 days past `expires_at` |
+
+`renews` and `free_pass` were added on 2026-12-06 for this; both are `false` without
+access and for an admin. `renews` is `true` only when the row the answer reports is a
+subscription whose status is `trial` or `active` and `cancel_at_period_end` is `false`.
+`free_pass` is `true` when the account holds a live `invite` or `admin` entitlement,
+whether or not a subscription is the one reported. Runs recorded offline
 stay on the phone and are sent when access is back; the server checks again on every upload.
 
 ### Subscriptions

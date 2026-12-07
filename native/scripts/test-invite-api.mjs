@@ -71,4 +71,14 @@ result = await getInviteStatus('test-user-token');
 assert.equal(JSON.stringify(result), JSON.stringify({ allowed: true }));
 assert.equal(result.subscriptions, undefined);
 
+// whether the subscription renews, and whether a free pass stands behind it (for offline use)
+nextData = { allowed: true, reason: 'subscription', source: 'apple', plan: 'monthly', expires_at: '2026-12-11T10:00:00.000Z', cancel_at_period_end: false, subscriptions: true, renews: true, free_pass: false };
+result = await getInviteStatus('test-user-token');
+assert.equal(result.renews, true);
+assert.equal(result.free_pass, false);
+nextData = { allowed: true, reason: 'subscription', source: 'stripe', renews: 'yes', free_pass: 1 };
+result = await getInviteStatus('test-user-token');
+assert.equal('renews' in result, false, 'only a real true or false is read');
+assert.equal('free_pass' in result, false);
+
 console.log('PASS: invite status, auth header, code normalization, used-code rejection, 401, missing allowed fail-closed, and the reason fields.');

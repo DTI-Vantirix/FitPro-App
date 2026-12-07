@@ -24,7 +24,10 @@ export const NOTHING_FOUND = 'No subscription was found for this Apple account.'
 
 /** The server takes at most this many signed transactions in one call. */
 const PER_CALL = 10;
+/** Past a paid period that is cancelled or whose payment failed: the server's own allowance. */
 const GRACE_DAYS = 3;
+/** Past a paid period that is set to renew (see allowedUntil). */
+const RENEWING_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -83,12 +86,24 @@ export async function restore(deps: FlowDeps): Promise<'opened' | 'nothing' | { 
 
 /**
  * Until when a phone with no signal may still start a run, worked out from an allowed
- * answer: three days past the paid period (the server's own allowance), or null for a
- * free pass or an admin, which do not end.
+ * answer. Null means no limit.
+ *  - A free pass (an invite code, access granted by the owner) or an admin: no limit.
+ *    Also when a free pass stands behind a subscription (`free_pass`): the account's
+ *    access does not end with the paid period.
+ *  - A subscription set to renew (`renews`: a trial or a paid period, not cancelled, no
+ *    payment being retried): thirty days past the paid period. The renewal has almost
+ *    certainly been paid by then, and the phone simply has not heard: a runner at a
+ *    trailhead the morning after a renewal must not be locked out of a product they are
+ *    paying for. The server still checks every upload.
+ *  - A subscription that is cancelled, in a failed-payment retry, or reported by a server
+ *    that does not say: three days past the paid period, the server's own allowance.
  */
-export function allowedUntil(access: { expires_at?: string | null }): string | null {
+export function allowedUntil(access: { expires_at?: string | null; cancel_at_period_end?: boolean; renews?: boolean; free_pass?: boolean }): string | null {
+  if (access.free_pass === true) return null;
   const end = typeof access.expires_at === 'string' ? Date.parse(access.expires_at) : NaN;
-  return Number.isFinite(end) ? new Date(end + GRACE_DAYS * DAY_MS).toISOString() : null;
+  if (!Number.isFinite(end)) return null;
+  const days = access.renews === true && access.cancel_at_period_end !== true ? RENEWING_DAYS : GRACE_DAYS;
+  return new Date(end + days * DAY_MS).toISOString();
 }
 
 /**

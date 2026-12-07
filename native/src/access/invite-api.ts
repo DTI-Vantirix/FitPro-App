@@ -18,6 +18,10 @@ export type InviteAccessResult = {
   cancel_at_period_end?: boolean;
   /** Does the server sell subscriptions? False (or absent, on an older server): invite codes only. */
   subscriptions?: boolean;
+  /** The subscription reported is running and set to renew (not cancelled, no payment being retried). */
+  renews?: boolean;
+  /** The account also holds a live invite code or free pass: its access has no end. */
+  free_pass?: boolean;
 };
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -74,7 +78,7 @@ const SOURCES = ['stripe', 'apple', 'invite', 'admin'] as const;
 const oneOf = <T extends string>(allowed: readonly T[], value: unknown): T | null =>
   (allowed as readonly string[]).includes(value as string) ? (value as T) : null;
 
-/** Why the account has access, where it was paid for and until when: each field is read
+/** Why the account has access, where it was paid for, until when and whether it renews: each field is read
  * only when the server sent it, and a value this build does not know becomes null. */
 function why(data: Record<string, unknown>): Partial<InviteAccessResult> {
   return {
@@ -84,6 +88,8 @@ function why(data: Record<string, unknown>): Partial<InviteAccessResult> {
     ...('expires_at' in data ? { expires_at: typeof data.expires_at === 'string' && Number.isFinite(Date.parse(data.expires_at)) ? data.expires_at : null } : {}),
     ...(typeof data.cancel_at_period_end === 'boolean' ? { cancel_at_period_end: data.cancel_at_period_end } : {}),
     ...(typeof data.subscriptions === 'boolean' ? { subscriptions: data.subscriptions } : {}),
+    ...(typeof data.renews === 'boolean' ? { renews: data.renews } : {}),
+    ...(typeof data.free_pass === 'boolean' ? { free_pass: data.free_pass } : {}),
   };
 }
 

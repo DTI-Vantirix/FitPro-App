@@ -26,7 +26,8 @@ type Account = {
   setupNeeded: boolean | null;
   error: string | null;
   /** The access check could not be reached, but this sign-in passed it before on this phone
-   * and what it passed with (a paid period plus three days, or a free pass) has not run out. */
+   * and what it passed with has not run out (billing/flow.ts, allowedUntil: no limit with a
+   * free pass, thirty days past a period that renews, three past one that does not). */
   offlineAccess: boolean;
   reload: () => Promise<void>;
 };
@@ -51,7 +52,8 @@ export function RunAccountProvider({ children }: { children: React.ReactNode }) 
   // With no signal the invite check cannot be made. A sign-in that already passed it on this
   // phone (its owner id is only ever cached after a pass) may still record a run: the server
   // checks the invite again on every upload. Health import keeps its own strict gate.
-  // For a subscriber that lasts three days past the paid period and no longer: what the
+  // For a subscriber that lasts thirty days past a paid period that is set to renew, and
+  // three past one that is cancelled or whose payment failed: what the
   // server last said is remembered with the sign-in (access/access-cache.ts).
   const [knownToken, setKnownToken] = useState<string | null>(null);
   useEffect(() => {

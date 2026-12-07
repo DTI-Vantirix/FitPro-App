@@ -1,4 +1,4 @@
-import { accessOf, grantFree, hasAccess } from '../access.js';
+import { accessForDevice, grantFree, hasAccess } from '../access.js';
 import { syncAppleSubscription } from '../billing/apple/sync.js';
 import { syncCustomer } from '../billing/sync.js';
 import { HttpError, rateLimiter } from '../lib/http.js';
@@ -90,10 +90,11 @@ export default async function inviteAccess({ db, user, body, config, stripe, app
   const action = body?.action || 'status';
 
   if (action === 'status') {
-    let found = await accessOf(db, user);
-    if (!found.allowed && (await reconcileWithProviders({ db, user, config, stripe, apple }))) found = await accessOf(db, user);
+    let found = await accessForDevice(db, user);
+    if (!found.allowed && (await reconcileWithProviders({ db, user, config, stripe, apple }))) found = await accessForDevice(db, user);
     // `admin` is only present for admins, as before. `subscriptions` tells the
-    // screens whether to offer a subscription or only the invite code.
+    // screens whether to offer a subscription or only the invite code. `renews` and
+    // `free_pass` tell the phone how long it may be used with no signal.
     const { admin, ...access } = found;
     return { ...access, ...(admin ? { admin: true } : {}), subscriptions: Boolean(config?.subscriptions) };
   }
