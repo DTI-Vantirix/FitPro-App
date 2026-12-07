@@ -88,3 +88,157 @@ describe('Apple settings', () => {
     for (const other of ['com.vantrarun.app.weekly', 'monthly', '', null, undefined, 42]) assert.equal(planForProduct(other), null);
   });
 });
+
+// ---------------------------------------------------------------- what Apple signs
+const { AppleJwsError, checkNotification, checkTransaction, verifyAppleJws } = await import('../src/billing/apple/jws.js');
+const { FAKE_CERTIFICATES, TEST_APPLE, createFakeApple, signWith } = await import('./apple-fake.js');
+
+const CONFIG = { apple: TEST_APPLE };
+const ROOTS = { roots: TEST_APPLE.roots };
+const reasonOf = (work) => {
+  try {
+    work();
+  } catch (error) {
+    assert.ok(error instanceof AppleJwsError, `expected an AppleJwsError, got ${error}`);
+    return error.reason;
+  }
+  return 'accepted';
+};
+
+describe('checking what Apple signs', () => {
+  const fake = createFakeApple();
+  const bought = fake.buy({ token: crypto.randomUUID() });
+
+  test("the fake's certificates parse and chain", () => {
+    for (const [name, chain] of Object.entries(FAKE_CERTIFICATES)) {
+      const [leaf, intermediate, root] = chain.map((der) => new crypto.X509Certificate(der));
+      assert.equal(root.verify(root.publicKey), true, `${name}: the root signs itself`);
+      assert.equal(intermediate.verify(root.publicKey), true, `${name}: the root signed the intermediate`);
+      assert.equal(root.ca, true);
+      assert.equal(leaf.ca, false);
+      assert.match(leaf.subject, /Leaf/);
+      if (name !== 'leaf-not-from-intermediate') assert.equal(leaf.verify(intermediate.publicKey), true, `${name}: the intermediate signed the leaf`);
+      else assert.equal(leaf.verify(intermediate.publicKey), false);
+      assert.equal(intermediate.ca, name !== 'intermediate-not-ca');
+    }
+    assert.match(new crypto.X509Certificate(TEST_APPLE.roots[0]).subject, /Fake Apple Root/);
+  });
+
+  test('a transaction signed under the trusted root is accepted and its payload returned', () => {
+    const payload = verifyAppleJws(bought.jws, ROOTS);
+    assert.equal(payload.originalTransactionId, bought.originalTransactionId);
+    assert.equal(payload.bundleId, 'com.vantrarun.app');
+    assert.deepEqual(checkTransaction(payload, CONFIG), { originalTransactionId: bought.originalTransactionId, environment: 'Production' });
+  });
+
+  test("a transaction not signed under Apple's root is refused", () => {
+    const payload = fake.transactionOf(bought.originalTransactionId);
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ chain: 'other-root' }, payload), ROOTS)), 'chain');
+    // the right root in the token, but a leaf issued by another intermediate
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ chain: 'leaf-not-from-intermediate' }, payload), ROOTS)), 'chain');
+    // the token's own root is never trusted: with the real Apple root configured, the fake chain is refused
+    assert.equal(reasonOf(() => verifyAppleJws(bought.jws, { roots: loadConfig({ NODE_ENV: 'test' }).apple.roots })), 'chain');
+    assert.equal(reasonOf(() => verifyAppleJws(bought.jws, { roots: [] })), 'chain');
+    assert.equal(reasonOf(() => verifyAppleJws(bought.jws)), 'chain');
+  });
+
+  test('a changed payload is refused', () => {
+    const [header, payload, signature] = bought.jws.split('.');
+    const at = Math.floor(payload.length / 2);
+    const changed = payload.slice(0, at) + (payload[at] === 'A' ? 'B' : 'A') + payload.slice(at + 1);
+    assert.equal(reasonOf(() => verifyAppleJws(`${header}.${changed}.${signature}`, ROOTS)), 'signature');
+    // a payload swapped for another validly encoded one
+    const other = Buffer.from(JSON.stringify({ ...fake.transactionOf(bought.originalTransactionId), appAccountToken: crypto.randomUUID() })).toString('base64url');
+    assert.equal(reasonOf(() => verifyAppleJws(`${header}.${other}.${signature}`, ROOTS)), 'signature');
+    // a signature that is not 64 bytes
+    assert.equal(reasonOf(() => verifyAppleJws(`${header}.${payload}.${signature.slice(0, 40)}`, ROOTS)), 'signature');
+  });
+
+  test('alg none, HS256 and RS256 are refused', () => {
+    const payload = fake.transactionOf(bought.originalTransactionId);
+    for (const alg of ['none', 'HS256', 'RS256', 'es256', null]) {
+      assert.equal(reasonOf(() => verifyAppleJws(signWith({ alg }, payload), ROOTS)), 'algorithm', String(alg));
+    }
+  });
+
+  test('two certificates, or four, are refused', () => {
+    const payload = fake.transactionOf(bought.originalTransactionId);
+    for (const certificates of [0, 1, 2, 4]) {
+      assert.equal(reasonOf(() => verifyAppleJws(signWith({ certificates }, payload), ROOTS)), 'chain', `${certificates} certificates`);
+    }
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ certificates: [Buffer.from('not a certificate'), Buffer.from('nor this'), Buffer.from('nor this')] }, payload), ROOTS)), 'chain');
+  });
+
+  test('a token over 32 KB is refused before it is parsed', () => {
+    const big = signWith({}, { ...fake.transactionOf(bought.originalTransactionId), padding: 'x'.repeat(40000) });
+    assert.equal(reasonOf(() => verifyAppleJws(big, ROOTS)), 'malformed');
+    assert.equal(reasonOf(() => verifyAppleJws(big, { ...ROOTS, maxBytes: 200000 })), 'accepted', 'the limit is the caller\'s to raise');
+    for (const junk of ['', 'a.b', 'a.b.c.d', '....', 42, null, undefined, {}, 'not-base64!.x.y']) {
+      assert.equal(reasonOf(() => verifyAppleJws(junk, ROOTS)), 'malformed', String(junk));
+    }
+  });
+
+  test('a leaf that had expired when the payload was signed is refused', () => {
+    const payload = fake.transactionOf(bought.originalTransactionId);
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ chain: 'expired-leaf' }, payload), ROOTS)), 'expired');
+    // signed while that leaf was still good: accepted, as an old notice from Apple would be
+    const then = Date.now() - 600 * 24 * 60 * 60 * 1000;
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ chain: 'expired-leaf' }, { ...payload, signedDate: then }), ROOTS)), 'accepted');
+    // a payload dated before the good chain existed
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({}, { ...payload, signedDate: Date.now() - 4000 * 24 * 60 * 60 * 1000 }), ROOTS)), 'expired');
+  });
+
+  test("a leaf without Apple's marker is refused", () => {
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ chain: 'no-marker' }, fake.transactionOf(bought.originalTransactionId)), ROOTS)), 'chain');
+  });
+
+  test('an intermediate that is not a CA is refused', () => {
+    assert.equal(reasonOf(() => verifyAppleJws(signWith({ chain: 'intermediate-not-ca' }, fake.transactionOf(bought.originalTransactionId)), ROOTS)), 'chain');
+  });
+
+  test('checkTransaction refuses another app, another kind of purchase and a bad original transaction id', () => {
+    const good = fake.transactionOf(bought.originalTransactionId);
+    assert.equal(reasonOf(() => checkTransaction(good, CONFIG)), 'accepted');
+    const bad = [
+      { bundleId: 'com.someone.else' },
+      { type: 'Consumable' },
+      { type: 'Non-Consumable' },
+      { originalTransactionId: undefined },
+      { originalTransactionId: 'abc123' },
+      { originalTransactionId: 2000000123456789 },
+      { originalTransactionId: '1'.repeat(33) },
+      { originalTransactionId: '' },
+      { environment: 'Xcode' },
+      { environment: undefined },
+    ];
+    for (const change of bad) assert.equal(reasonOf(() => checkTransaction({ ...good, ...change }, CONFIG)), 'malformed', JSON.stringify(change));
+    assert.equal(reasonOf(() => checkTransaction(null, CONFIG)), 'malformed');
+    assert.equal(checkTransaction({ ...good, environment: 'Sandbox' }, CONFIG).environment, 'Sandbox');
+  });
+
+  test('checkNotification refuses another app, and in production another app id; a test notice is accepted', () => {
+    const notice = fake.notificationPayload('DID_RENEW', null, bought.originalTransactionId);
+    const read = checkNotification(notice, CONFIG);
+    assert.deepEqual(
+      { ...read, signedTransactionInfo: typeof read.signedTransactionInfo },
+      { id: notice.notificationUUID, type: 'DID_RENEW', subtype: null, environment: 'Production', signedTransactionInfo: 'string' }
+    );
+    const withData = (change) => ({ ...notice, data: { ...notice.data, ...change } });
+    assert.equal(reasonOf(() => checkNotification(withData({ bundleId: 'com.someone.else' }), CONFIG)), 'malformed');
+    assert.equal(reasonOf(() => checkNotification(withData({ appAppleId: 1234567890 }), CONFIG)), 'malformed');
+    assert.equal(reasonOf(() => checkNotification(withData({ appAppleId: undefined }), CONFIG)), 'malformed');
+    assert.equal(reasonOf(() => checkNotification(withData({ environment: 'Xcode' }), CONFIG)), 'malformed');
+    // the sandbox sends no app id
+    assert.equal(reasonOf(() => checkNotification(withData({ environment: 'Sandbox', appAppleId: undefined }), CONFIG)), 'accepted');
+    assert.equal(reasonOf(() => checkNotification({ ...notice, notificationUUID: undefined }, CONFIG)), 'malformed');
+    assert.equal(reasonOf(() => checkNotification({ ...notice, notificationType: undefined }, CONFIG)), 'malformed');
+    assert.equal(reasonOf(() => checkNotification(null, CONFIG)), 'malformed');
+
+    const test = fake.notificationPayload('TEST', null, null);
+    assert.equal(test.data, undefined);
+    assert.deepEqual(checkNotification(test, CONFIG), { id: test.notificationUUID, type: 'TEST', subtype: null, environment: null, signedTransactionInfo: null });
+    // a signed notice round-trips
+    const { signedPayload } = fake.notification('SUBSCRIBED', 'INITIAL_BUY', bought.originalTransactionId);
+    assert.equal(checkNotification(verifyAppleJws(signedPayload, { ...ROOTS, maxBytes: 262144 }), CONFIG).subtype, 'INITIAL_BUY');
+  });
+});
