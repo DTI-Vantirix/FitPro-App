@@ -1,5 +1,8 @@
-import { accessOf, isLive } from '../access.js';
-import { PLANS, TRIAL_DAYS } from '../billing/plans.js';
+import { accessOf, decideAccess, isLive } from '../access.js';
+import { AppleError } from '../billing/apple/client.js';
+import { AppleJwsError, checkTransaction, verifyAppleJws } from '../billing/apple/jws.js';
+import { appleRowOf, syncAppleSubscription } from '../billing/apple/sync.js';
+import { APPLE_PRODUCTS, APPLE_SUBSCRIPTION_GROUP, PLANS, TRIAL_DAYS } from '../billing/plans.js';
 import { StripeError } from '../billing/stripe.js';
 import { accountKey, serialised } from '../billing/queue.js';
 import { ensureCustomer, stripeRowOf, syncCustomer } from '../billing/sync.js';
@@ -20,28 +23,55 @@ const checkoutLimit = rateLimiter({
 
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 
-/** What the screens show. Reads our own tables only; never calls Stripe. */
+const notOver = (row) => row.status !== 'expired' && row.status !== 'revoked';
+const shownSubscription = (row) => ({
+  plan: row.plan ?? null,
+  status: row.status,
+  expires_at: iso(row.expires_at),
+  cancel_at_period_end: Boolean(row.cancel_at_period_end),
+});
+const planShown = ({ price, per }) => ({ price, per });
+
+/**
+ * What the screens show, on the website and on the phone. Reads our own tables only;
+ * never calls Stripe or Apple. `subscription` is the Stripe one (as it always was) and
+ * `apple.subscription` the one bought in the iPhone app; `paid` says which store the
+ * account's live subscription is in.
+ */
 export async function subscriptionStatus(db, config, user) {
   const [account] = await db.query('select trial_used_at, stripe_customer_id from users where id = $1', [user.id]);
-  const rows = await db.query(
-    `select * from entitlements where user_id = $1 and source = 'stripe' order by created_date desc, id desc`,
+  const paidRows = await db.query(
+    `select * from entitlements where user_id = $1 and source in ('stripe', 'apple') order by created_date desc, id desc`,
     [user.id]
   );
-  const shown = rows.find((row) => row.status !== 'expired' && row.status !== 'revoked');
+  const shown = paidRows.find((row) => row.source === 'stripe' && notOver(row));
+  const appleShown = paidRows.find((row) => row.source === 'apple' && notOver(row));
+  const live = paidRows.filter((row) => isLive(row));
   return {
     selling: Boolean(config.selling),
     trial_available: !account?.trial_used_at,
     customer: Boolean(account?.stripe_customer_id),
-    subscription: shown
-      ? {
-          plan: shown.plan ?? null,
-          status: shown.status,
-          expires_at: iso(shown.expires_at),
-          cancel_at_period_end: Boolean(shown.cancel_at_period_end),
-        }
-      : null,
-    // Paid twice (two tabs, or two devices): both are kept, and the owner refunds one.
-    duplicate: rows.filter((row) => isLive(row)).length >= 2,
+    subscription: shown ? shownSubscription(shown) : null,
+    // Paid twice (two tabs, two devices, or once in each store): both are kept, and the owner refunds one.
+    duplicate: live.length >= 2,
+    // The store the live subscription is in. With one in each, the one the access check
+    // reports (access.js: the one that lasts longest).
+    paid: decideAccess({ role: 'user' }, live).source,
+    apple: {
+      // May the iPhone app offer Apple's purchase: the switch and the Apple keys.
+      selling: Boolean(config.sellingInApp),
+      products: { ...APPLE_PRODUCTS },
+      group: APPLE_SUBSCRIPTION_GROUP,
+      // What the app passes to Apple with a purchase, so Apple's record names this account.
+      app_account_token: user.id,
+      subscription: appleShown ? { ...shownSubscription(appleShown), environment: appleShown.environment ?? null } : null,
+    },
+    // The website's prices, so the phone hard-codes none.
+    web: {
+      selling: Boolean(config.selling),
+      plans: { monthly: planShown(PLANS.monthly), annual: planShown(PLANS.annual) },
+      plus_tax: true,
+    },
   };
 }
 
@@ -98,6 +128,11 @@ async function withStripe(work) {
 async function checkout({ db, user, body, config, stripe }) {
   if (!config.selling) throw new HttpError(503, UNAVAILABLE);
   checkoutLimit(`checkout:${user.id}`);
+  // One subscription per account: someone who pays through Apple is not sold a second
+  // one here. Before anything is asked of Stripe, so no customer is made for them.
+  if (await appleRowOf(db, user.id)) {
+    throw new HttpError(409, 'You already have a subscription through the iPhone app. Manage it on your iPhone: Settings, your name, Subscriptions.');
+  }
   if (!(await withStripe(() => pricesMatch(db, stripe, config)))) throw new HttpError(503, UNAVAILABLE);
 
   const plan = typeof body.plan === 'string' && Object.prototype.hasOwnProperty.call(PLANS, body.plan) ? body.plan : null;
@@ -194,10 +229,68 @@ async function resume({ db, user, config, stripe }) {
   return subscriptionStatus(db, config, user);
 }
 
-export default async function subscription({ db, user, body, config, stripe }) {
+const claimLimit = rateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Too many attempts. Wait a few minutes and try again.',
+});
+const MAX_TRANSACTIONS = 10;
+const MAX_TRANSACTION_BYTES = 32768;
+
+/**
+ * The iPhone app hands over signed transactions: a purchase just made, or what "Restore
+ * purchases" found. Each is checked to be Apple's and ours, and is then used for one
+ * thing only: which subscription to ask Apple about (sync.js decides who owns it and
+ * writes what Apple says). Nothing in a transaction is written, stored or logged.
+ *
+ * Answers with the status plus, per transaction, in the order sent:
+ *   claimed          it now opens this account, and did not before
+ *   yours            it already did
+ *   other_account    it belongs to another VantraRun account
+ *   sandbox_refused  a test purchase, and this account may not use those here
+ *   invalid          anything else, with no reason given
+ */
+async function appleClaim({ db, user, body, config, apple }) {
+  // The keys, not the switch: a purchase already made is looked after whatever is on sale.
+  if (!config.apple?.ready) throw new HttpError(503, UNAVAILABLE);
+  const sent = body.transactions;
+  if (!Array.isArray(sent) || sent.length < 1 || sent.length > MAX_TRANSACTIONS || !sent.every((jws) => typeof jws === 'string')) {
+    throw new HttpError(400, 'Send between one and ten transactions.');
+  }
+  claimLimit(`apple-claim:${user.id}`);
+
+  const results = [];
+  for (const jws of sent) {
+    let checked;
+    try {
+      checked = checkTransaction(verifyAppleJws(jws, { roots: config.apple.roots, maxBytes: MAX_TRANSACTION_BYTES }), config);
+    } catch (error) {
+      if (!(error instanceof AppleJwsError)) throw error;
+      results.push({ original_transaction_id: null, outcome: 'invalid' });
+      continue;
+    }
+    let synced;
+    try {
+      synced = await syncAppleSubscription(db, apple, config, { ...checked, presentedBy: user.id });
+    } catch (error) {
+      if (!(error instanceof AppleError)) throw error;
+      console.error(`[billing] ${error.message}`);
+      // The app keeps the transaction and sends it again.
+      throw new HttpError(502, PROVIDER_DOWN);
+    }
+    let outcome = 'invalid';
+    if (synced.outcome === 'other_account' || synced.outcome === 'sandbox_refused') outcome = synced.outcome;
+    else if ((synced.outcome === 'written' || synced.outcome === 'unchanged') && synced.userId === user.id) outcome = synced.was === user.id ? 'yours' : 'claimed';
+    results.push({ original_transaction_id: checked.originalTransactionId, outcome });
+  }
+  return { ...(await subscriptionStatus(db, config, user)), allowed: (await accessOf(db, user)).allowed, results };
+}
+
+export default async function subscription({ db, user, body, config, stripe, apple }) {
   const action = body?.action || 'status';
   if (action === 'status') return subscriptionStatus(db, config, user);
   if (action === 'checkout') return checkout({ db, user, body, config, stripe });
+  if (action === 'apple_claim') return appleClaim({ db, user, body, config, apple });
   // The rest look after a subscription that already exists. They need the keys but not
   // the switch: turning SUBSCRIPTIONS off stops new sales, never the care of a payer.
   const upkeep = { refresh, portal, resume }[action];
