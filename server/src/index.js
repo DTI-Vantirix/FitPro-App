@@ -72,9 +72,9 @@ server.listen(config.port, () => {
 });
 
 // Billing's background jobs: the "your trial ends in two days" email every hour, and a
-// daily check of subscriptions whose period has passed without word from Stripe. Only
-// where Stripe is set up.
-if (config.stripe.ready) startBillingSweeps({ db, config, stripe });
+// daily check of subscriptions whose period has passed without word from Stripe or Apple
+// (and of the notices Apple could not deliver). Only where one of the two is set up.
+if (config.stripe.ready || config.apple.ready) startBillingSweeps({ db, config, stripe, apple });
 
 const shutdown = () => {
   server.close(() => db.close().then(() => process.exit(0)));

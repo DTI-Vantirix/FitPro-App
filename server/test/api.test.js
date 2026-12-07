@@ -21,6 +21,7 @@ import { priceCheck } from '../src/functions/subscription.js';
 import { migrate } from '../src/migrate.js';
 import { chooseDb } from './open-db.js';
 import { TEST_PRICES, TEST_STRIPE, createFakeStripe, daysFromNowUnix, signBody, signedEvent } from './stripe-fake.js';
+import { replayAppleNotifications } from '../src/billing/apple/notifications.js';
 import { syncAppleSubscription, syncOverdueApple } from '../src/billing/apple/sync.js';
 import { TEST_APPLE, createFakeApple } from './apple-fake.js';
 
@@ -4612,5 +4613,252 @@ describe('Apple notifications', () => {
     await store.notify(store.fake.notification('TEST', null, null));
     assert.equal(await noticeRow('old-notice-1'), null);
     assert.ok(await noticeRow('recent-notice-1'));
+  });
+});
+
+describe("when Apple's notice is late", () => {
+  let store;
+  // A subscriber whose row says the period ended `daysAgo` days ago, while Apple says something else.
+  async function stale(email, { daysAgo = 5, status = 'active', environment = 'Production' } = {}) {
+    const who = await legacyUser(email);
+    const bought = store.fake.buy({ token: who.user.id, trial: false, environment });
+    await db.query(
+      `insert into entitlements (user_id, source, status, plan, expires_at, external_id, environment) values ($1, 'apple', $2, 'monthly', $3, $4, $5) returning id`,
+      [who.user.id, status, daysFromNow(-daysAgo), bought.originalTransactionId, environment]
+    );
+    return { who, id: bought.originalTransactionId };
+  }
+  const asked = (id) => store.fake.callsTo('getSubscriptionStatuses').filter((c) => c.args.transactionId === id).length;
+  // Earlier tests leave rows that stay overdue (a payment Apple is still retrying, a subscription another
+  // test's fake holds). They are ended here so a sweep in this test meets only this test's rows.
+  const settleOverdue = () =>
+    db.query(`update entitlements set status = 'expired' where source = 'apple' and status in ('trial', 'active', 'grace') and expires_at < now() returning id`, []);
+
+  before(async () => {
+    store = await appStore();
+  });
+  after(async () => {
+    await store?.close();
+  });
+
+  test('a lost renewal is repaired when the phone asks for its status', async () => {
+    const { who, id } = await stale('lena.lost@iap.example.com');
+    assert.deepEqual(await store.runs(who), NO_ACCESS_ON, 'the stored row ran out five days ago');
+    // Apple took the renewal; the notice never came
+    const res = await store.access(who);
+    assert.equal(res.status, 200);
+    assert.deepEqual([res.data.allowed, res.data.reason, res.data.source], [true, 'subscription', 'apple']);
+    const row = await appleRow(id);
+    assert.equal(res.data.expires_at, row.expires_at.toISOString());
+    assert.ok(row.expires_at.getTime() > Date.now() + 20 * DAY_MS, 'the new end date');
+    assert.equal((await store.runs(who)).status, 200);
+    assert.equal(asked(id), 1);
+    // the shape of the answer is the one the phone has always had
+    assert.deepEqual(Object.keys(res.data).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'plan', 'reason', 'source', 'subscriptions']);
+
+    // closed again, and asked again within five minutes: Apple is not called a second time
+    store.fake.set(id, { status: 2, transaction: { expiresDate: Date.now() - 1000 } });
+    await store.sync(id);
+    const calls = store.fake.calls.length;
+    assert.equal((await store.access(who)).data.allowed, false);
+    assert.equal((await store.access(who)).data.allowed, false);
+    assert.equal(store.fake.calls.length, calls, 'no call to Apple');
+  });
+
+  test('the status check still answers when Apple is down', async () => {
+    const { who, id } = await stale('dana.appledown@iap.example.com');
+    store.fake.failNext('getSubscriptionStatuses');
+    const res = await store.access(who);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.allowed, false);
+    assert.equal((await appleRow(id)).status, 'active', 'the stored answer stands');
+  });
+
+  test('someone with access, a refunded subscriber and someone who never bought are not asked about', async () => {
+    const open = await legacyUser('opal.open@iap.example.com');
+    const openBuy = store.fake.buy({ token: open.user.id });
+    await store.sync(openBuy.originalTransactionId);
+    const refunded = await legacyUser('rolf.refunded@iap.example.com');
+    const refundedBuy = store.fake.buy({ token: refunded.user.id, trial: false });
+    store.fake.refund(refundedBuy.originalTransactionId);
+    await store.sync(refundedBuy.originalTransactionId);
+    const never = await legacyUser('nev.never@iap.example.com');
+    const calls = store.fake.calls.length;
+    assert.equal((await store.access(open)).data.allowed, true);
+    assert.equal((await store.access(refunded)).data.allowed, false);
+    assert.equal((await store.access(never)).data.allowed, false);
+    assert.equal(store.fake.calls.length, calls);
+    // and a server without the Apple keys asks nobody, whatever rows there are
+    const { who } = await stale('nora.nokeys@iap.example.com');
+    assert.equal((await call('POST', '/api/functions/inviteAccess', { token: who.token, body: { action: 'status' } })).data.allowed, false);
+    assert.equal(store.fake.calls.length, calls);
+  });
+
+  test('the daily sweep puts an overdue Apple subscription right', async () => {
+    await settleOverdue();
+    const renewed = await stale('rene.renewed@iap.example.com', { daysAgo: 1 });
+    const ended = await stale('enid.ended@iap.example.com', { daysAgo: 2 });
+    store.fake.set(ended.id, { status: 2, transaction: { expiresDate: Date.now() - 2 * DAY_MS } });
+    const result = await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 500 });
+    assert.ok(result.checked >= 2, JSON.stringify(result));
+    assert.equal(result.failed, 0);
+    const renewedRow = await appleRow(renewed.id);
+    assert.ok(renewedRow.expires_at.getTime() > Date.now() + 20 * DAY_MS);
+    assert.equal((await appleRow(ended.id)).status, 'expired');
+    assert.equal((await store.runs(renewed.who)).status, 200);
+    assert.deepEqual(await store.runs(ended.who), NO_ACCESS_ON);
+    // nothing is overdue now
+    assert.deepEqual(await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 500 }), { checked: 0, failed: 0 });
+    // and without the keys the sweep does nothing
+    assert.deepEqual(await syncOverdueApple({ db, apple: store.fake, config: testConfig }), { checked: 0, failed: 0 });
+  });
+
+  test('one failure does not stop the sweep', async () => {
+    await settleOverdue();
+    const a = await stale('abe.sweep@iap.example.com', { daysAgo: 1 });
+    const b = await stale('bee.sweep@iap.example.com', { daysAgo: 1 });
+    store.fake.failNext('getSubscriptionStatuses');
+    const first = await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 500 });
+    assert.deepEqual(first, { checked: 1, failed: 1 });
+    const second = await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 500 });
+    assert.deepEqual(second, { checked: 1, failed: 0 });
+    for (const { id } of [a, b]) assert.ok((await appleRow(id)).expires_at.getTime() > Date.now());
+  });
+
+  test('a row that is not overdue is not asked about', async () => {
+    await settleOverdue();
+    const fine = await legacyUser('fine.current@iap.example.com');
+    const bought = store.fake.buy({ token: fine.user.id });
+    await store.sync(bought.originalTransactionId);
+    const over = await stale('over.expired@iap.example.com', { status: 'expired' });
+    const calls = store.fake.calls.length;
+    await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 500 });
+    assert.equal(store.fake.calls.length, calls, 'neither a running row nor one that has ended');
+    assert.equal(asked(over.id), 0);
+  });
+
+  test("a refund whose notice was lost is found in Apple's history", async () => {
+    await settleOverdue();
+    const riley = await legacyUser('riley.lostrefund@iap.example.com');
+    const bought = store.fake.buy({ token: riley.user.id, plan: 'annual', trial: false });
+    await store.sync(bought.originalTransactionId);
+    // a second subscriber, so the history runs to more than one page
+    const other = await legacyUser('otis.history@iap.example.com');
+    const otherBuy = store.fake.buy({ token: other.user.id, trial: false });
+    await store.sync(otherBuy.originalTransactionId);
+    store.fake.renew(otherBuy.originalTransactionId);
+    store.fake.notification('DID_RENEW', null, otherBuy.originalTransactionId);
+    store.fake.notification('TEST', null, null, { environment: 'Production' });
+
+    // Apple refunds; the notice is made and never reaches us
+    store.fake.refund(bought.originalTransactionId);
+    store.fake.notification('REFUND', null, bought.originalTransactionId);
+    assert.equal((await appleRow(bought.originalTransactionId)).status, 'active');
+    assert.equal((await store.runs(riley)).status, 200, 'a refunded row is not overdue, so nothing else would look');
+    assert.deepEqual(await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 500 }), { checked: 0, failed: 0 });
+
+    const now = new Date();
+    const handled = await replayAppleNotifications({ db, apple: store.fake, config: store.config, now });
+    assert.ok(handled >= 3, String(handled));
+    assert.equal((await appleRow(bought.originalTransactionId)).status, 'revoked');
+    assert.deepEqual(await store.runs(riley), NO_ACCESS_ON);
+    const asks = store.fake.callsTo('getNotificationHistory');
+    assert.ok(asks.length >= 2, 'the next page was followed');
+    assert.deepEqual([...new Set(asks.map((c) => c.args.environment))], ['Production'], 'the sandbox is not asked while nobody is on the sandbox list');
+    assert.equal(asks.at(-1).args.endDate - asks.at(-1).args.startDate, 3 * DAY_MS, 'the last three days');
+
+    // running it again handles nothing
+    const calls = store.fake.callsTo('getSubscriptionStatuses').length;
+    assert.equal(await replayAppleNotifications({ db, apple: store.fake, config: store.config }), 0);
+    assert.equal(store.fake.callsTo('getSubscriptionStatuses').length, calls);
+    // with someone on the sandbox list, the sandbox's history is read too
+    await replayAppleNotifications({ db, apple: store.fake, config: { ...store.config, apple: { ...TEST_APPLE, sandboxEmails: ['someone@example.com'] } } });
+    assert.ok(store.fake.callsTo('getNotificationHistory').some((c) => c.args.environment === 'Sandbox'));
+    // and without the keys nothing is asked
+    assert.equal(await replayAppleNotifications({ db, apple: store.fake, config: testConfig }), 0);
+  });
+});
+
+describe('trial reminder for a trial started in the iPhone app', () => {
+  let store;
+  const HOUR_MS = 60 * 60 * 1000;
+  function outbox(answer = { delivered: true }) {
+    const sent = [];
+    return { sent, send: async (_config, message) => (sent.push(message), answer), to: (who) => sent.filter((m) => m.to === who.user.email) };
+  }
+  // An account in an Apple trial that ends in `endsInHours`.
+  async function onTrial(email, { plan = 'monthly', endsInHours = 36 } = {}) {
+    const who = await legacyUser(email);
+    const bought = store.fake.buy({ token: who.user.id, plan });
+    store.fake.set(bought.originalTransactionId, { transaction: { expiresDate: Date.now() + endsInHours * HOUR_MS } });
+    await store.sync(bought.originalTransactionId);
+    return { who, id: bought.originalTransactionId };
+  }
+  const sweep = (box, options = {}) => sendTrialReminders({ db, config: store.config, apple: store.fake, send: box.send, ...options });
+
+  before(async () => {
+    store = await appStore();
+  });
+  after(async () => {
+    await store?.close();
+  });
+
+  test('an Apple trial ending within two days gets one reminder that names Apple, not a card', async () => {
+    const { who, id } = await onTrial('mia.appletrial@iap.example.com', { plan: 'monthly' });
+    const annual = await onTrial('ann.appletrial@iap.example.com', { plan: 'annual', endsInHours: 47 });
+    const box = outbox();
+    assert.ok((await sweep(box)) >= 2);
+    const [mail] = box.to(who);
+    const day = formatDay((await appleRow(id)).expires_at);
+    assert.equal(mail.subject, `Your VantraRun free trial ends on ${day}`);
+    assert.equal(
+      mail.text,
+      `Your VantraRun free trial ends on ${day}. On that day Apple will charge your Apple account for the monthly plan, at the price shown in the app, and it renews every month until you cancel.\n\n` +
+        'To cancel before you are charged, open Settings on your iPhone, tap your name, then Subscriptions, and cancel VantraRun at least a day before the trial ends. You keep access until the trial ends and pay nothing.\n\n' +
+        'Questions: info@dtisys.com'
+    );
+    assert.ok(!/card|\$/.test(mail.text), 'no card and no price: Apple shows the price');
+    assert.match(box.to(annual.who)[0].text, /for the annual plan, at the price shown in the app, and it renews every year until you cancel\./);
+    assert.ok((await appleRow(id)).trial_reminder_sent_at);
+
+    const again = outbox();
+    assert.equal(await sweep(again), 0);
+    assert.equal(await sweep(again, { now: new Date(Date.now() + HOUR_MS) }), 0);
+    assert.equal(again.sent.length, 0);
+  });
+
+  test('none for an Apple trial already cancelled, or one further out', async () => {
+    const cancelled = await onTrial('cal.applecancel@iap.example.com');
+    store.fake.set(cancelled.id, { renewal: { autoRenewStatus: 0 } });
+    await store.sync(cancelled.id);
+    const early = await onTrial('eve.appleearly@iap.example.com', { endsInHours: 80 });
+    const box = outbox();
+    await sweep(box);
+    assert.equal(box.to(cancelled.who).length, 0);
+    assert.equal(box.to(early.who).length, 0);
+    assert.equal((await appleRow(cancelled.id)).trial_reminder_sent_at, null);
+  });
+
+  test('the reminder asks Apple first', async () => {
+    // cancelled at Apple a minute ago; the notice has not arrived, so our row still says it will renew
+    const { who, id } = await onTrial('max.justcancelled@iap.example.com');
+    store.fake.set(id, { renewal: { autoRenewStatus: 0 } });
+    assert.equal((await appleRow(id)).cancel_at_period_end, false);
+    const box = outbox();
+    await sweep(box);
+    assert.equal(box.to(who).length, 0, 'nobody is told they are about to be charged after cancelling');
+    const row = await appleRow(id);
+    assert.deepEqual([row.cancel_at_period_end, row.trial_reminder_sent_at, row.trial_reminder_claimed_at], [true, null, null]);
+
+    // Apple cannot be asked: nothing is sent, and the next sweep tries again
+    const later = await onTrial('may.appledown@iap.example.com');
+    store.fake.failNext('getSubscriptionStatuses');
+    const first = outbox();
+    await sweep(first);
+    assert.equal(first.to(later.who).length, 0);
+    assert.equal((await appleRow(later.id)).trial_reminder_claimed_at, null, 'the claim was given back');
+    const second = outbox();
+    await sweep(second);
+    assert.equal(second.to(later.who).length, 1);
   });
 });
