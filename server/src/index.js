@@ -2,6 +2,7 @@ import http from 'node:http';
 import { syncInviteEntitlements } from './access.js';
 import { createApp } from './app.js';
 import { bootstrapAdmin } from './auth/bootstrap.js';
+import { createApple } from './billing/apple/client.js';
 import { startBillingSweeps } from './billing/reminders.js';
 import { createStripe } from './billing/stripe.js';
 import { loadConfig } from './config.js';
@@ -54,7 +55,9 @@ if (config.production && String(process.env.APPLE_SANDBOX_EMAILS || '').split(',
 // Nothing a single request does may stop the process: a failure that escapes the
 // request handler is logged and answered, and a stray rejection is only logged.
 const stripe = createStripe(config);
-const handle = createApp({ db, config, registry, stripe });
+// Making the client calls nobody: Apple is only reached when a request or a sweep needs it.
+const apple = createApple(config);
+const handle = createApp({ db, config, registry, stripe, apple });
 const server = http.createServer((req, res) => {
   handle(req, res).catch((error) => {
     console.error('[error] unhandled in request', error);

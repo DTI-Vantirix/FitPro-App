@@ -242,3 +242,152 @@ describe('checking what Apple signs', () => {
     assert.equal(checkNotification(verifyAppleJws(signedPayload, { ...ROOTS, maxBytes: 262144 }), CONFIG).subtype, 'INITIAL_BUY');
   });
 });
+
+// ---------------------------------------------------------------- the App Store Server API client
+const { APPLE_HOSTS, AppleError, apiToken, createApple } = await import('../src/billing/apple/client.js');
+
+describe('the App Store Server API client', () => {
+  const settings = () => ({ apple: { ...TEST_APPLE } });
+  // A fetch that answers from a list and remembers what it was asked.
+  const stubFetch = (...answers) => {
+    const seen = [];
+    const fetch = async (url, options = {}) => {
+      seen.push({ url, options });
+      const next = answers.shift() || { status: 200, body: {} };
+      if (next.throws) throw next.throws;
+      return {
+        status: next.status,
+        ok: next.status >= 200 && next.status < 300,
+        headers: new Headers(next.headers || {}),
+        text: async () => (next.body === undefined ? '' : typeof next.body === 'string' ? next.body : JSON.stringify(next.body)),
+      };
+    };
+    return { fetch, seen };
+  };
+  const decode = (part) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+
+  test('the token is an ES256 JWT with the five claims, good for five minutes and reused for four', () => {
+    const config = settings();
+    const now = Date.UTC(2026, 11, 4, 12, 0, 0);
+    const token = apiToken(config, now);
+    const [head, body, signature] = token.split('.');
+    assert.deepEqual(decode(head), { alg: 'ES256', kid: TEST_APPLE.keyId, typ: 'JWT' });
+    const claims = decode(body);
+    assert.deepEqual(Object.keys(claims).sort(), ['aud', 'bid', 'exp', 'iat', 'iss']);
+    assert.deepEqual(claims, { iss: TEST_APPLE.issuerId, iat: now / 1000, exp: now / 1000 + 300, aud: 'appstoreconnect-v1', bid: 'com.vantrarun.app' });
+    assert.equal(claims.exp - claims.iat, 300);
+    const publicKey = crypto.createPublicKey(TEST_APPLE.privateKey);
+    const raw = Buffer.from(signature, 'base64url');
+    assert.equal(raw.length, 64);
+    assert.equal(crypto.verify('sha256', Buffer.from(`${head}.${body}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, raw), true);
+
+    assert.equal(apiToken(config, now + 3 * 60 * 1000), token, 'reused within four minutes');
+    const later = apiToken(config, now + 4 * 60 * 1000 + 1000);
+    assert.notEqual(later, token, 'a new one after four');
+    assert.equal(decode(later.split('.')[1]).iat, now / 1000 + 241);
+  });
+
+  test('getSubscriptionStatuses asks the right host with the bearer token and flattens the groups', async () => {
+    const config = settings();
+    const answer = {
+      environment: 'Sandbox',
+      bundleId: 'com.vantrarun.app',
+      data: [
+        { subscriptionGroupIdentifier: '1', lastTransactions: [{ originalTransactionId: '100', status: 1, signedTransactionInfo: 't1', signedRenewalInfo: 'r1' }] },
+        { subscriptionGroupIdentifier: '2', lastTransactions: [{ originalTransactionId: '200', status: 2, signedTransactionInfo: 't2', signedRenewalInfo: 'r2' }, { originalTransactionId: '300', status: 5, signedTransactionInfo: 't3' }] },
+      ],
+    };
+    const { fetch, seen } = stubFetch({ status: 200, body: answer }, { status: 200, body: { environment: 'Production', bundleId: 'com.vantrarun.app', data: [] } });
+    const apple = createApple(config, { fetch });
+    const sandbox = await apple.getSubscriptionStatuses('100', 'Sandbox');
+    assert.deepEqual(sandbox, {
+      environment: 'Sandbox',
+      bundleId: 'com.vantrarun.app',
+      items: [
+        { originalTransactionId: '100', status: 1, signedTransactionInfo: 't1', signedRenewalInfo: 'r1' },
+        { originalTransactionId: '200', status: 2, signedTransactionInfo: 't2', signedRenewalInfo: 'r2' },
+        { originalTransactionId: '300', status: 5, signedTransactionInfo: 't3', signedRenewalInfo: null },
+      ],
+    });
+    assert.deepEqual((await apple.getSubscriptionStatuses('100', 'Production')).items, []);
+    assert.equal(seen[0].url, 'https://api.storekit-sandbox.apple.com/inApps/v1/subscriptions/100');
+    assert.equal(seen[1].url, 'https://api.storekit.apple.com/inApps/v1/subscriptions/100');
+    assert.deepEqual(APPLE_HOSTS, { Production: 'https://api.storekit.apple.com', Sandbox: 'https://api.storekit-sandbox.apple.com' });
+    for (const { options } of seen) {
+      assert.equal(options.method, 'GET');
+      assert.match(options.headers.Authorization, /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+      assert.ok(options.signal, 'every call has a time limit');
+    }
+    await assert.rejects(apple.getSubscriptionStatuses('100', 'Xcode'), AppleError);
+    assert.equal(seen.length, 2, 'an unknown environment never reaches the network');
+  });
+
+  test('a transaction Apple does not know is an empty answer; other failures are AppleErrors with no key in them', async () => {
+    const config = settings();
+    const { fetch } = stubFetch(
+      { status: 404, body: { errorCode: 4040010, errorMessage: 'Transaction id not found.' } },
+      { status: 500, body: { errorCode: 5000000, errorMessage: 'An unknown error occurred.' } },
+      { status: 401, body: undefined },
+      { status: 429, body: { errorCode: 4290000 }, headers: { 'Retry-After': String(Date.now() + 5000) } },
+      { throws: Object.assign(new Error(`connect failed for key ${TEST_APPLE.privateKey}`), { name: 'TypeError' }) },
+      { status: 404, body: { errorCode: 4040001 } }
+    );
+    const apple = createApple(config, { fetch });
+    assert.deepEqual(await apple.getSubscriptionStatuses('999', 'Production'), { environment: 'Production', bundleId: 'com.vantrarun.app', items: [] });
+
+    const failure = async () => {
+      try {
+        await apple.getSubscriptionStatuses('999', 'Production');
+      } catch (error) {
+        return error;
+      }
+      return null;
+    };
+    const keyBody = TEST_APPLE.privateKey.split('\n')[1];
+    const noSecrets = (error) => {
+      assert.ok(error instanceof AppleError);
+      assert.ok(!error.message.includes(keyBody) && !error.message.includes('Bearer') && !/eyJ/.test(error.message), error.message);
+    };
+    const e500 = await failure();
+    assert.deepEqual([e500.status, e500.code], [500, 5000000]);
+    noSecrets(e500);
+    const e401 = await failure();
+    assert.deepEqual([e401.status, e401.code], [401, null]);
+    noSecrets(e401);
+    const e429 = await failure();
+    assert.equal(e429.status, 429);
+    assert.ok(e429.retryAfterMs > 0 && e429.retryAfterMs <= 5000, String(e429.retryAfterMs));
+    const down = await failure();
+    assert.equal(down.status, 0);
+    noSecrets(down);
+    const other404 = await failure();
+    assert.deepEqual([other404.status, other404.code], [404, 4040001], 'only "transaction id not found" is an empty answer');
+  });
+
+  test('notification history and the test notice are POSTs with the dates Apple wants', async () => {
+    const config = settings();
+    const { fetch, seen } = stubFetch(
+      { status: 200, body: { notificationHistory: [{ signedPayload: 'p1' }, { signedPayload: 'p2' }], hasMore: true, paginationToken: 'tok 2' } },
+      { status: 200, body: { notificationHistory: [{ signedPayload: 'p3' }], hasMore: false } },
+      { status: 200, body: { testNotificationToken: 'abc_123' } }
+    );
+    const apple = createApple(config, { fetch });
+    assert.deepEqual(await apple.getNotificationHistory({ environment: 'Production', startDate: 1000, endDate: 2000 }), { signedPayloads: ['p1', 'p2'], next: 'tok 2' });
+    assert.deepEqual(await apple.getNotificationHistory({ environment: 'Production', startDate: 1000, endDate: 2000, paginationToken: 'tok 2' }), { signedPayloads: ['p3'], next: null });
+    assert.deepEqual(await apple.requestTestNotification('Sandbox'), { token: 'abc_123' });
+    assert.equal(seen[0].url, 'https://api.storekit.apple.com/inApps/v1/notifications/history');
+    assert.equal(seen[1].url, 'https://api.storekit.apple.com/inApps/v1/notifications/history?paginationToken=tok%202');
+    assert.deepEqual(JSON.parse(seen[0].options.body), { startDate: 1000, endDate: 2000, onlyFailures: true });
+    assert.equal(seen[2].url, 'https://api.storekit-sandbox.apple.com/inApps/v1/notifications/test');
+    assert.equal(seen[2].options.method, 'POST');
+  });
+
+  test('the client refuses to call without keys', async () => {
+    const { fetch, seen } = stubFetch();
+    const apple = createApple(loadConfig({ NODE_ENV: 'test' }), { fetch });
+    for (const call of [() => apple.getSubscriptionStatuses('1', 'Production'), () => apple.getNotificationHistory({ environment: 'Production', startDate: 1, endDate: 2 }), () => apple.requestTestNotification('Sandbox')]) {
+      await assert.rejects(call(), (error) => error instanceof AppleError && error.status === 503);
+    }
+    assert.equal(seen.length, 0);
+  });
+});

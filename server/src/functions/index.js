@@ -30,6 +30,6 @@ export function registerFunctionRoutes(router) {
     const fn = Object.prototype.hasOwnProperty.call(FUNCTIONS, ctx.params.name) ? FUNCTIONS[ctx.params.name] : null;
     if (!fn) throw new HttpError(404, `Unknown function "${ctx.params.name}".`);
     const user = OPEN.has(ctx.params.name) ? requireUser(ctx) : await requireAccess(ctx);
-    return fn({ db: ctx.db, user, body: ctx.body || {}, config: ctx.config, stripe: ctx.stripe, req: ctx.req });
+    return fn({ db: ctx.db, user, body: ctx.body || {}, config: ctx.config, stripe: ctx.stripe, apple: ctx.apple, req: ctx.req });
   });
 }
