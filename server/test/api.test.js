@@ -5157,4 +5157,28 @@ describe('Apple subscriptions: after the review', () => {
     assert.equal(await userRow(del.user.id), undefined);
     assert.equal(await appleRow(id), null);
   });
+
+  test('the overdue sweep asks about the most recently lapsed first', async () => {
+    await db.query(`update entitlements set status = 'expired' where source = 'apple' and status in ('trial', 'active', 'grace') and expires_at < now() returning id`, []);
+    const order = [];
+    for (const daysAgo of [20, 1, 5, 12]) {
+      const who = await legacyUser(`sweep.order.${daysAgo}@iap.example.com`);
+      const bought = store.fake.buy({ token: who.user.id, trial: false });
+      await db.query(
+        `insert into entitlements (user_id, source, status, plan, expires_at, external_id, environment) values ($1, 'apple', $2, 'monthly', $3, $4, 'Production') returning id`,
+        [who.user.id, daysAgo === 20 ? 'grace' : 'active', daysFromNow(-daysAgo), bought.originalTransactionId]
+      );
+      order.push([daysAgo, bought.originalTransactionId]);
+    }
+    const expected = [...order].sort((a, b) => a[0] - b[0]).map(([, id]) => id);
+    // one a run: a lost renewal from yesterday is asked about before a payment Apple has been retrying for weeks
+    const asked = [];
+    for (let run = 0; run < 4; run++) {
+      const before = store.fake.callsTo('getSubscriptionStatuses').length;
+      assert.deepEqual(await syncOverdueApple({ db, apple: store.fake, config: store.config, limit: 1 }), { checked: 1, failed: 0 });
+      asked.push(store.fake.callsTo('getSubscriptionStatuses').at(-1).args.transactionId);
+      assert.equal(store.fake.callsTo('getSubscriptionStatuses').length, before + 1);
+    }
+    assert.deepEqual(asked, expected);
+  });
 });

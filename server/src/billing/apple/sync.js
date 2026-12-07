@@ -287,15 +287,17 @@ export function syncAppleSubscription(db, apple, config, { originalTransactionId
 /**
  * The daily safety net for Apple rows: subscriptions our table says are running but
  * whose period has passed. Either a renewal notice was lost or an ending was. Apple is
- * asked about each, one at a time, at most `limit` per run, chosen at random so the same
- * few cannot crowd out the rest. One failure does not stop the others.
+ * asked about each, one at a time, at most `limit` per run, the most recently lapsed
+ * first: a renewal whose notice was lost yesterday (someone who paid and may be locked
+ * out in two days) comes before a payment Apple has been retrying for weeks, which stays
+ * overdue for as long as the retrying lasts. One failure does not stop the others.
  */
 export async function syncOverdueApple({ db, apple, config, limit = 50, now = new Date() }) {
   if (!config?.apple?.ready) return { checked: 0, failed: 0 };
   const due = await db.query(
     `select external_id, environment from entitlements
       where source = 'apple' and status in ('trial', 'active', 'grace') and expires_at < $1
-      order by random()
+      order by expires_at desc, id
       limit $2::int`,
     [now.toISOString(), limit]
   );
