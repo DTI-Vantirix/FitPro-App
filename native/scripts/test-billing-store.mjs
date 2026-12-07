@@ -34,14 +34,14 @@ function fakeIap(overrides = {}) {
   return iap;
 }
 
-function makeStore(iap, { os = 'ios' } = {}) {
+function makeStore(iap, { os = 'ios', options } = {}) {
   const opened = [];
   const mocks = {
     'expo-iap': iap,
     'react-native': { Platform: { OS: os }, Linking: { openURL: async (url) => { opened.push(url); } } },
   };
   const { createExpoIapStore } = load('src/billing/expo-iap-store.ts', mocks);
-  return { store: createExpoIapStore(), opened };
+  return { store: createExpoIapStore(options), opened };
 }
 
 const purchaseOf = (productId, extra = {}) => ({ id: 'tx-1', productId, purchaseState: 'purchased', purchaseToken: 'aaa.bbb.ccc', ...extra });
@@ -107,6 +107,79 @@ await test('Ask to Buy is "pending"', async () => {
   await tick();
   iap.emitUpdated(purchaseOf(MONTHLY, { purchaseState: 'pending', purchaseToken: null }));
   assert.deepEqual(await byState, { kind: 'pending' });
+});
+
+await test('a buy with no word from Apple is given up, and a later one can start', async () => {
+  // Apple's sheet was shown and nothing ever came back: no purchase, no error.
+  const iap = fakeIap();
+  const { store } = makeStore(iap, { options: { buyTimeoutMs: 40 } });
+  const started = Date.now();
+  await assert.rejects(store.buy(MONTHLY, TOKEN), /Apple did not answer. If you were charged, choose Restore purchases; otherwise try again./);
+  assert.ok(Date.now() - started >= 35, 'it waited the whole time first');
+  // the way is clear for another attempt
+  const again = store.buy(MONTHLY, TOKEN);
+  await tick();
+  iap.emitUpdated(purchaseOf(MONTHLY, { purchaseToken: 'second.try.jws' }));
+  assert.equal((await again).purchase.jws, 'second.try.jws');
+  // a purchase that turns up after the buy was given up is not lost: it goes to the listener
+  const late = fakeIap();
+  const lateStore = makeStore(late, { options: { buyTimeoutMs: 20 } }).store;
+  const seen = [];
+  lateStore.onUpdate((purchase) => seen.push(purchase.jws));
+  await assert.rejects(lateStore.buy(MONTHLY, TOKEN), /Apple did not answer/);
+  late.emitUpdated(purchaseOf(MONTHLY, { purchaseToken: 'late.jws.sig' }));
+  assert.deepEqual(seen, ['late.jws.sig']);
+  // the default is five minutes, and a finished buy leaves no timer behind
+  const quick = fakeIap();
+  const quickStore = makeStore(quick).store;
+  const done = quickStore.buy(MONTHLY, TOKEN);
+  await tick();
+  quick.emitUpdated(purchaseOf(MONTHLY));
+  assert.equal((await done).kind, 'purchased');
+  const { BUY_TIMEOUT_MS } = load('src/billing/expo-iap-store.ts', { 'expo-iap': quick, 'react-native': { Platform: { OS: 'ios' }, Linking: { openURL: async () => {} } } });
+  assert.equal(BUY_TIMEOUT_MS, 5 * 60 * 1000);
+});
+
+await test("the purchase is also read from the library's direct answer", async () => {
+  // some versions resolve requestPurchase with the purchase and fire no event
+  const native = purchaseOf(MONTHLY, { purchaseToken: 'direct.answer.jws' });
+  const direct = fakeIap({ requestPurchase: async () => native });
+  const result = await makeStore(direct).store.buy(MONTHLY, TOKEN);
+  assert.deepEqual([result.kind, result.purchase.jws, result.purchase.handle === native], ['purchased', 'direct.answer.jws', true]);
+  const asList = fakeIap({ requestPurchase: async () => [purchaseOf(ANNUAL, { purchaseToken: 'other.product.jws' }), native] });
+  assert.equal((await makeStore(asList).store.buy(MONTHLY, TOKEN)).purchase.jws, 'direct.answer.jws');
+  // both the answer and the event: settled once, and not delivered a second time through the listener
+  const both = fakeIap({ requestPurchase: async () => { setTimeout(() => both.emitUpdated(native), 0); return native; } });
+  const bothStore = makeStore(both).store;
+  const seen = [];
+  bothStore.onUpdate((purchase) => seen.push(purchase.jws));
+  assert.equal((await bothStore.buy(MONTHLY, TOKEN)).kind, 'purchased');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(seen, [], 'the same transaction is not handed over twice');
+  // an answer for a pending purchase (Ask to Buy)
+  const pending = fakeIap({ requestPurchase: async () => purchaseOf(MONTHLY, { purchaseState: 'pending', purchaseToken: null }) });
+  assert.deepEqual(await makeStore(pending).store.buy(MONTHLY, TOKEN), { kind: 'pending' });
+});
+
+await test('an error about another product does not fail the buy in progress', async () => {
+  const iap = fakeIap();
+  const { store } = makeStore(iap);
+  const buying = store.buy(MONTHLY, TOKEN);
+  let settled = false;
+  buying.then(() => { settled = true; }, () => { settled = true; });
+  await tick();
+  iap.emitError({ code: 'network-error', message: 'Something else failed.', productId: ANNUAL });
+  await tick();
+  assert.equal(settled, false, 'an error that names another product is not this purchase');
+  iap.emitUpdated(purchaseOf(MONTHLY, { purchaseToken: 'still.mine.jws' }));
+  assert.equal((await buying).purchase.jws, 'still.mine.jws');
+  // one that names this product, or names none (the library often does not say), ends it
+  for (const productId of [MONTHLY, undefined, null]) {
+    const failing = store.buy(MONTHLY, TOKEN);
+    await tick();
+    iap.emitError({ code: 'network-error', message: 'The network connection was lost.', ...(productId === undefined ? {} : { productId }) });
+    await assert.rejects(failing, /network connection was lost/);
+  }
 });
 
 await test('a purchase that arrives with no buy in progress goes to the listener, once', async () => {

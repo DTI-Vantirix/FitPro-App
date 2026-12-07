@@ -50,11 +50,20 @@ const messageOf = (error: unknown): string => {
   return typeof message === 'string' && message ? message : 'The purchase did not go through. Try again.';
 };
 
-export function createExpoIapStore(): Store {
+/** How long a buy waits for any word from Apple before it is given up, so another can start. */
+export const BUY_TIMEOUT_MS = 5 * 60 * 1000;
+const NO_ANSWER = 'Apple did not answer. If you were charged, choose Restore purchases; otherwise try again.';
+
+type Buying = { productId: string; settle: (result: BuyResult) => void; fail: (error: Error) => void };
+
+export function createExpoIapStore({ buyTimeoutMs = BUY_TIMEOUT_MS }: { buyTimeoutMs?: number } = {}): Store {
   const iap = Platform.OS === 'ios' ? loadIap() : null;
   const listeners = new Set<(purchase: StorePurchase) => void>();
   // The buy in progress, if any: its own purchase settles it instead of going to the listeners.
-  let buying: { productId: string; settle: (result: BuyResult) => void; fail: (error: Error) => void } | null = null;
+  let buying: Buying | null = null;
+  // The transaction a buy was just settled with: the library may report it twice (its
+  // direct answer and its event), and it must be handed to the server once.
+  let settledWith: string | null = null;
   let connecting: Promise<void> | null = null;
 
   const need = (): Iap => {
@@ -65,6 +74,10 @@ export function createExpoIapStore(): Store {
   function settleFromError(error: unknown): void {
     const pending = buying;
     if (!pending) return;
+    // An error that names another product is not about this purchase. One that names none
+    // is taken to be (the library does not always say which product an error is for).
+    const about = (error as { productId?: unknown } | null)?.productId;
+    if (typeof about === 'string' && about && about !== pending.productId) return;
     buying = null;
     const code = codeOf(error);
     if (code === 'user-cancelled') pending.settle({ kind: 'cancelled' });
@@ -80,11 +93,13 @@ export function createExpoIapStore(): Store {
       if (native.purchaseState === 'pending') return pending.settle({ kind: 'pending' });
       const purchase = toPurchase(native);
       if (!purchase) return pending.fail(new Error('Apple did not return a signed transaction for this purchase. Try Restore purchases.'));
+      settledWith = purchase.jws;
       return pending.settle({ kind: 'purchased', purchase });
     }
     if (native?.purchaseState === 'pending') return;
     const purchase = toPurchase(native);
-    if (purchase) listeners.forEach((listener) => listener(purchase));
+    if (!purchase || purchase.jws === settledWith) return;
+    listeners.forEach((listener) => listener(purchase));
   }
 
   function connect(): Promise<void> {
@@ -139,10 +154,29 @@ export function createExpoIapStore(): Store {
       await connect();
       if (buying) throw new Error('A purchase is already in progress.');
       return new Promise<BuyResult>((resolve, reject) => {
-        buying = { productId, settle: resolve, fail: reject };
+        // Given up after a long wait with no word at all (no purchase, no error), so the
+        // person is not left with a button that can never be pressed again. A purchase that
+        // turns up later still reaches the server through the listeners.
+        const timer = setTimeout(() => {
+          if (buying !== mine) return;
+          buying = null;
+          reject(new Error(NO_ANSWER));
+        }, buyTimeoutMs);
+        const mine: Buying = {
+          productId,
+          settle: (result) => { clearTimeout(timer); resolve(result); },
+          fail: (error) => { clearTimeout(timer); reject(error); },
+        };
+        buying = mine;
         Promise.resolve()
           .then(() => lib.requestPurchase({ request: { apple: { sku: productId, appAccountToken } }, type: 'subs' }))
-          .catch(settleFromError);
+          .then((answer) => {
+            // The library may hand the purchase back here as well as, or instead of, firing its event.
+            if (buying !== mine) return;
+            const answered = (Array.isArray(answer) ? answer : answer ? [answer] : []).find((entry) => entry?.productId === productId);
+            if (answered) onPurchase(answered);
+          })
+          .catch((error) => { if (buying === mine) settleFromError(error); });
       });
     },
 
