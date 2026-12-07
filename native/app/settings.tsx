@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { Text } from 'react-native';
 import { useSession } from '../src/auth/session';
 import { DeleteAccount } from '../src/account/DeleteAccount';
+import { SubscriptionPanel } from '../src/billing/ui/SubscriptionPanel';
 import { Action, ErrorNotice, Heading, Notice, SectionHeading } from '../src/components/Ui';
 import { heartRateMonitor } from '../src/run/runtime';
 import { Brand, Gated, Note, Panel, Screen, styles } from '../src/run/ui/Screen';
@@ -48,6 +49,9 @@ function Settings() {
       <Action label="Social profile" icon="at-sign" onPress={() => router.push('/social-profile')} secondary />
       <Action label="Friends" icon="users" onPress={() => router.push('/friends')} secondary />
     </Panel>
+
+    {/* Shown only to someone who has a subscription. */}
+    <SubscriptionPanel />
 
     <Panel>
       <Heading>Sign out</Heading>
