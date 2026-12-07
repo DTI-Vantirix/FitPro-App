@@ -75,6 +75,39 @@ On Android the map needs a Google Maps key at build time (Stage 1C); until
 is in `eas.json`. `app.config.js` adds the Android Google Maps key from the
 `GOOGLE_MAPS_ANDROID_KEY` build variable, so no key is in the repository.
 
+## Subscriptions in the app (Apple in-app purchase)
+
+| Where | What |
+| --- | --- |
+| `src/billing/store.ts` | The one door to the App Store: a small interface. `expo-iap-store.ts` is the real one (StoreKit 2 through `expo-iap`, pinned at exactly 6.7.2, and the only file that imports it); `fake-store.ts` is for tests. |
+| `src/billing/products.ts` | The two product ids. No price is anywhere in the app: Apple's is whatever Apple returns, the website's comes from the server. |
+| `src/billing/flow.ts` | From a purchase to an open account, as plain TypeScript: the signed transaction goes to the server (`subscription` → `apple_claim`), and Apple is told the purchase was delivered only after the server has answered. |
+| `src/billing/paywall-model.ts`, `subscription-model.ts` | What the paywall and the Settings panel offer and say, as plain rules. |
+| `src/billing/use-billing.tsx`, `ui/` | The React side and the two screens' parts. `app/invite.tsx` shows the paywall where the server sells subscriptions and the invite screen where it does not. |
+| `src/access/no-access.ts`, `access-cache.ts` | How the app learns access was lost while it is open, and how long a phone with no signal stays usable. |
+
+Each has a `scripts/test-billing-*.mjs` (or `test-access-gate.mjs`).
+
+**Testing a purchase needs a development build on a real iPhone.** Expo Go and the iOS
+simulator cannot buy. From `native/`:
+
+1. Register the phone once: `npx eas-cli device:create`.
+2. Build: `npx eas-cli build --platform ios --profile development`, and install it from the link EAS gives.
+3. On the computer, in `server/.env` (never committed): `SUBSCRIPTIONS=on`, the three
+   `APPLE_IAP_*` values and `APPLE_SANDBOX_EMAILS=*` (honoured outside production only).
+   Start the API and `npx expo start --dev-client`, with `EXPO_PUBLIC_API_URL` in
+   `native/.env` pointing at the computer.
+4. On the phone: Settings, Developer, Sandbox Apple Account, sign in with the sandbox
+   account from App Store Connect. Purchases then cost nothing and renew every few minutes.
+5. Apple's notices need a public https address; a temporary tunnel to port 4000, entered
+   in App Store Connect as the **Sandbox Server URL** only. Most of the test list works
+   without it, because the app hands the purchase over itself and the status check asks Apple.
+
+In a development build the developer screen (Settings, Connection test) has
+`Request a refund (sandbox)`, which opens Apple's refund sheet. The owner's set-up steps
+at Apple and the full test list are in
+[../docs/launch-checklist.md](../docs/launch-checklist.md), step 10.
+
 Crashes are reported to the FitPro API only (`src/diagnostics/`, `POST /api/client-errors`);
 there is no monitoring SDK. The commands and the account steps are in
 [../docs/launch-checklist.md](../docs/launch-checklist.md).

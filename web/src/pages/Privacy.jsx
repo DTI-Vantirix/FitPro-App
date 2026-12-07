@@ -15,6 +15,7 @@ const SECTIONS = [
     body: [
       'Account: your email address, a password (stored only as a one-way hash, never as text), your name if you give one, and the invite code you signed up with, if you used one.',
       'Subscription: whether you have one, the plan, when it renews or ends, and the reference numbers the payment provider gives us for you and your subscription. We never receive or store your card number.',
+      'For purchases in the iPhone app, Apple receives an identifier for your VantraRun account (a random number, not your name or email) so the purchase can be matched to it.',
       'Training profile: max heart rate and threshold pace, and on the website optionally age, sex, height and weight. These produce your five training zones.',
       'Runs you record: start time, distance, duration, pace, mile splits, the GPS track of the route, the zone you aimed for and how much of the run you spent in it, and heart rate (highest, lowest, average) if you paired a sensor.',
       'Routes: the routes you build on the website, including their turn-by-turn directions when you open one to run.',
@@ -74,6 +75,7 @@ const SECTIONS = [
       'There is no fixed period. Your data kept until you delete it or your account.',
       'Deleting your account removes your account and every record tied to it from the live database straight away, including error reports. Copies may remain in the hosting provider’s routine database backups for a short time until those backups expire.',
       'Deleting your account also deletes your customer record at Stripe and cancels a website subscription. Stripe and Apple keep their own records of past payments as the law requires of them.',
+      'A subscription bought in the iPhone app is not cancelled by deleting your account.',
       'Error reports are also trimmed automatically: only the most recent 2,000 across everyone are kept.',
       'Runs waiting to upload are stored on your phone until the server has them. Deleting your account from the app removes them from the phone as well.',
     ],

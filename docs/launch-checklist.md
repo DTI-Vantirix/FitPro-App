@@ -340,6 +340,68 @@ missed with `stripe events resend <event id>`. `APP_URL` must be the address
 you open the website at (`http://localhost:5173` with `npm run dev`), because that is
 where Stripe sends people back.
 
+## 10. Payments in the iPhone app (Apple)
+
+People can also subscribe inside the iPhone app, through Apple (App Store review expects
+it of an app that unlocks a subscription bought on the web). It is built and switched
+off: until the three `APPLE_IAP_*` settings below are in place the app offers the
+website (on the US storefront) and the invite code only, and with `SUBSCRIPTIONS` off it
+is the invite-only app it has always been. Nothing here has been tried against Apple yet.
+
+### Owner setup
+
+Everything here is done by the owner at [App Store Connect](https://appstoreconnect.apple.com). Nothing is created or changed at Apple by the builder. Secrets go straight into Render (the service, Environment) and, for local testing, `server/.env`; never into the repository or a chat.
+
+1. **Agreements, tax and banking.** Business: accept the Paid Apps agreement, add the bank account and complete the tax forms. Wait until the agreement shows as active; products may not load in the app before then. Nothing to copy.
+2. **Small Business Program** (see "Decisions still the owner's"). Enrol at developer.apple.com/app-store/small-business-program as the Account Holder. Nothing to copy.
+3. **Subscription group.** Apps, VantraRun, Subscriptions, create a group with the reference name `VantraRun`; add its English (U.S.) display name `VantraRun`.
+4. **Two subscriptions in that group**, both at the same level. Reference name `Monthly`, product ID `com.vantrarun.app.monthly`, duration 1 month; reference name `Annual`, product ID `com.vantrarun.app.annual`, duration 1 year. For each: the price you decide (proposed $5.99 and $59.99), availability United States only, Family Sharing off, an English display name (`VantraRun Monthly`, `VantraRun Annual`) and a one-line description. A product ID can never be reused once created, so type them exactly. Nothing to copy: the ids are already in the code.
+5. **Free trial.** On each subscription: Subscription Prices, Introductory Offer, type Free, duration 1 week, United States, new subscribers.
+6. **The key the server uses to ask Apple.** Users and Access, Integrations, In-App Purchase, generate a key named `VantraRun server`. Download the `.p8` file (it can be downloaded once). Then: the **Key ID** goes in `APPLE_IAP_KEY_ID`; the **Issuer ID** at the top of that page goes in `APPLE_IAP_ISSUER_ID`; the whole text of the `.p8` file, including its first and last lines, goes in `APPLE_IAP_PRIVATE_KEY`. Keep the file somewhere safe and delete it from Downloads.
+7. **Where Apple sends notices.** Apps, VantraRun, App Information, App Store Server Notifications: Production Server URL `https://vantrarun.onrender.com/api/apple/notifications`, Sandbox Server URL the same address, Version 2 for both. (During local testing the builder gives you a temporary address for the sandbox one.)
+8. **Billing Grace Period** (decision below). Apps, VantraRun, Subscriptions, Billing Grace Period: 3 days, All Renewals, Production and Sandbox.
+9. **A sandbox Apple account for testing.** Users and Access, Sandbox, Test Accounts: add one with an email address that is not already an Apple ID, country United States. On the test iPhone: Settings, Developer, Sandbox Apple Account, sign in with it.
+10. **Which VantraRun accounts may use test purchases.** `APPLE_SANDBOX_EMAILS` in Render: the email addresses of the VantraRun accounts you test with, comma separated (these are VantraRun sign-in emails, not the sandbox Apple account from step 9). Leave it empty when testing is over.
+11. **Check the connection.** After the next deploy the log shows `[billing] Apple in-app purchase keys are set…`. On the website: Settings, Who has access, `Send a test notice from Apple`; within a minute it shows the time one arrived.
+12. **Build and test.** Launch-checklist step 6 (`eas build`, `eas submit`), then the sandbox test list.
+13. **Before the public submission.** In App Store Connect: put the Terms link (`https://vantrarun.onrender.com/terms`) in the app description or the licence agreement field and the privacy link in its field; add a review screenshot to each subscription and submit both with the app version (a first subscription must go in with a new version); update App Privacy to declare purchase information linked to the account; give App Review a demo account, add its email to `APPLE_SANDBOX_EMAILS`, and say in the review notes that purchases should be tried signed in to that account.
+
+Two things to remember afterwards, as with Stripe:
+
+- **Turning `SUBSCRIPTIONS` off does not stop Apple billing anyone.** It stops new sales
+  only. A subscription is cancelled by the person, in their Apple account; a refund is
+  Apple's decision.
+- **Never remove the `APPLE_IAP_*` values while anyone is subscribed through Apple.**
+  Without them the server cannot ask Apple, hears no notices, and a renewal would
+  eventually lock a payer out.
+- **Deleting an account does not cancel an Apple subscription.** The app and the website
+  say so before and after. If someone writes in about a charge after deleting, point them
+  to Settings, their name, Subscriptions on the iPhone.
+
+### Sandbox test list
+
+Nothing here can be run from Windows without an iPhone. Recommended set-up, and why:
+
+- **Day-to-day (builder with the owner's phone): a development build against the local server.** `npx eas-cli build --platform ios --profile development` (the profile exists; the phone must be registered with `npx eas-cli device:create`). The app loads its code and `EXPO_PUBLIC_API_URL` from the computer, so it talks to `server/` on the local network with `SUBSCRIPTIONS=on`, the Apple keys and `APPLE_SANDBOX_EMAILS=*` in `server/.env`. Purchases use a Sandbox Apple Account. Notifications need a public https address: a temporary tunnel to port 4000, entered as the **Sandbox Server URL** only. Most of the list works even when the tunnel is down, because the app hands the purchase over itself and the status check asks Apple.
+- **Acceptance (owner): a TestFlight build against the hosted site.** This is the recommended final test, because a TestFlight build has `https://vantrarun.onrender.com` built in, the address is stable so Apple's notification URLs are entered once, and it is the exact path App Review will take. It needs stage 3 merged to `main`, the Apple settings in Render, the test accounts in `APPLE_SANDBOX_EMAILS`, and `SUBSCRIPTIONS=on` on the hosted site for the test window (which also opens sign-up to anyone who finds the site: owner decision; the alternative is a second Render service).
+
+- [ ] Run each on the development build first, then on TestFlight. Record the result of each in `docs/decisions.md` ("Tried against Apple's sandbox on <date>").
+  1. `Send a test notice from Apple` in the website's Settings shows a time (no phone needed).
+  2. Sign up in the app with no invite code; the paywall shows both plans with Apple's prices and `7 days free`.
+  3. Subscribe monthly with the trial; the app opens within seconds; the website opens for the same account; the admin list shows `Trial (monthly), iPhone app`, `Test purchase`.
+  4. Wait for the renewal (sandbox: minutes; TestFlight: a day); the row becomes `Subscribed`, the date moves, and the notice is in the server log.
+  5. Cancel in the sandbox subscription settings; Settings shows `Ends on <date>`; after that date the app shows the paywall.
+  6. Resubscribe; the heading no longer offers a trial; the app opens.
+  7. Failed payment: on the phone, Settings, Developer, Sandbox Apple Account, turn off "Allow Purchases & Renewals"; after the next renewal the admin list shows `Payment failed, access until <date>`; access ends on that date; turning renewals back on restores it.
+  8. Refund: ask for a refund through Apple's refund sheet in the sandbox. Task 11 adds `Store.requestRefund` and a `Request a refund (sandbox)` button on the developer screen (`app/spike.tsx`), shown only when `__DEV__` is true. The library's name for the call (`beginRefundRequestIOS` in earlier versions) is not confirmed for 6.7.2; if it is missing, this item is left untried and recorded as such. Access ends at once on phone and website.
+  9. Delete the app, reinstall, sign in to the same account: it opens without Restore. Sign out, make a second account, tap `Restore purchases`: refused with the "another VantraRun account" sentence.
+  10. In the second account tap `Subscribe`: Apple says the Apple ID is already subscribed; the account stays closed.
+  11. Both stores: an account subscribed on the website (Stripe test mode) shows no Apple button in the app and `Bought on the website.` in Settings; an account subscribed in the app is refused website checkout.
+  12. Delete an account that has an Apple subscription: the warning appears before the password; afterwards the sign-in screen says to cancel with Apple; the admin list no longer has the account; a new account can restore it.
+  13. Ask to Buy, if a Sandbox Test Family is set up: `Waiting for approval`, then the app opens.
+  14. Put the phone in aeroplane mode with an expired subscription cached: the app is closed once three days have passed since the paid period.
+  15. On TestFlight only: a tester whose account is not in `APPLE_SANDBOX_EMAILS` buys and is told the purchase could not be used, and has no access.
+
 ---
 
 ## Decisions still yours
@@ -364,6 +426,22 @@ where Stripe sends people back.
   Nothing in VantraRun reacts to the dispute itself; if it ends in a full refund, the
   account loses access through the usual refund notice.
 
+For payments in the iPhone app (step 10):
+
+- **In-app prices.** Proposed $5.99 a month and $59.99 a year (website: $4.99 and $49.99). They exist only in App Store Connect; the app shows whatever Apple returns, so changing them later needs no build.
+- **Small Business Program.** 15% instead of 30% for developers under USD 1 million a year; it starts 15 days after the end of the fiscal month of approval.
+- **Apple's Billing Grace Period.** Recommended on, at 3 days, so Apple's rule and ours agree. Off: a failed renewal still gets our 3 days. 16 or 28 days: access follows Apple's longer period.
+- **Android.** The design leaves Android in-app billing out. In this plan the Android app shows the website button and the invite code. That is right for a build shared as a file; before any Google Play listing, Play's own payment rules must be read and the button may have to go. Say if Android should stay invite-only instead.
+- **Where the acceptance test runs.** The hosted site with `SUBSCRIPTIONS=on` for the test window (opens sign-up), or a second Render service used only for testing (about $13 a month).
+- **App Review and sandbox purchases.** Recommended: reviewers use the demo account, which is on the sandbox list. If a reviewer makes their own account their purchase will not open it; the alternative is to accept every sandbox purchase on the live site during review, which also lets any TestFlight tester in for free for that time.
+- **Legal review** of the two added Terms sentences and the added privacy sentences, with the rest of those pages.
+- **Apple's root certificate.** The server trusts one certificate for Apple's signatures,
+  `server/src/billing/apple/AppleRootCA-G3.pem`. It was not downloaded by the builder; it
+  is accepted because its SHA-256 fingerprint
+  (`63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79`)
+  is the one Apple publishes for "Apple Root CA - G3". Compare it once with Apple's
+  certificate authority page.
+
 ## After each step, what to check
 
 | After | Check |
@@ -373,4 +451,5 @@ where Stripe sends people back.
 | 5 / 6 | the app opens, signs in, and "Start a run" appears; then the phone test list on the build board |
 | 7 | the map appears in "Free run with map" on Android |
 | 9 | `requestInfo` shows your own address as `client_ip`; the service log shows `[billing] Stripe keys are for TEST mode.` (or `LIVE mode.`); after `SUBSCRIPTIONS=on`, `<site>/api/auth/options` shows `"subscriptions":true`; after a test purchase, Stripe shows the webhook delivery as succeeded |
+| 10 | the service log shows `[billing] Apple in-app purchase keys are set for com.vantrarun.app. Sandbox purchases are accepted for <n> account(s).`; on the website, Settings, Who has access, `Send a test notice from Apple` shows `Last test notice received` with a time within a minute |
 | 5 / 6, with the site deployed | a friend's invite link tapped in Messages or Notes opens the app on the Friends screen and says whose request was sent (Android: only after `ANDROID_CERT_SHA256` is set and the app reinstalled) |
