@@ -5114,4 +5114,47 @@ describe('Apple subscriptions: after the review', () => {
     assert.equal((await store.sync(id)).outcome, 'written');
     assert.deepEqual([(await appleRow(id)).status, (await appleRow(id)).plan], ['active', 'annual']);
   });
+
+  test('a sync takes the account row before the subscription row, as deleting an account does', async (t) => {
+    if (db.transactional === false) return t.skip('the psql test driver has no row locks');
+    const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+    const lo = await legacyUser('lo.lockorder@iap.example.com');
+    const { originalTransactionId: id, jws } = store.fake.buy({ token: lo.user.id, trial: false });
+    await store.claim(lo, jws);
+    store.fake.renew(id);
+    // Something holds the account's row: a deletion, which goes on to its entitlements.
+    let release;
+    const held = new Promise((r) => { release = r; });
+    const holder = db.tx(async (tx) => {
+      await tx.query('select id from users where id = $1 for update', [lo.user.id]);
+      await held;
+    });
+    await settle(100);
+    const pending = store.sync(id);
+    await settle(300);
+    // The sync is waiting for the account and must be holding nothing the deletion needs.
+    const subscriptionRowFree = await db
+      .tx((tx) => tx.query(`select id from entitlements where source = 'apple' and external_id = $1 for update nowait`, [id]))
+      .then(() => true, () => false);
+    release();
+    await holder;
+    const result = await pending;
+    assert.equal(subscriptionRowFree, true, 'the subscription row was locked while waiting for the account: a deletion would deadlock with it');
+    assert.equal(result.outcome, 'written');
+    assert.ok((await appleRow(id)).expires_at.getTime() > Date.now() + 40 * DAY_MS);
+  });
+
+  test('a deletion and many syncs of the same subscription at once all finish', async (t) => {
+    if (db.transactional === false) return t.skip('the psql test driver has no row locks');
+    const del = await legacyUser('del.whilesyncing@iap.example.com');
+    const { originalTransactionId: id, jws } = store.fake.buy({ token: del.user.id, trial: false });
+    await store.claim(del, jws);
+    const syncs = Array.from({ length: 6 }, () => { store.fake.renew(id); return store.sync(id).then((r) => r.outcome, (e) => `error: ${e.message}`); });
+    const deleted = store.on('DELETE', '/api/auth/me', { token: del.token, body: { password: 'correct-horse-1' } });
+    const outcomes = await Promise.all(syncs);
+    assert.equal((await deleted).status, 200);
+    assert.ok(outcomes.every((o) => ['written', 'unchanged', 'no_owner'].includes(o)), outcomes.join(', '));
+    assert.equal(await userRow(del.user.id), undefined);
+    assert.equal(await appleRow(id), null);
+  });
 });

@@ -134,13 +134,35 @@ const same = (a, b) => (a === null || a === undefined ? b === null || b === unde
  * opens one account at a time.
  */
 async function writeSubscription(db, config, next, presentedBy) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await writeOnce(db, config, next, presentedBy);
+    if (result) return result;
+    // The row moved to another account between the look and the lock: look again.
+  }
+  throw new AppleError(409, 'The subscription kept changing while it was being written.');
+}
+
+/**
+ * One try. Locks are taken in the order account deletion takes them (the account's row,
+ * then its entitlements), so the two can wait for each other but never deadlock: every
+ * account that could own the subscription is locked first, in id order, and only then
+ * the subscription's row. Returns null when the row changed hands in between.
+ */
+function writeOnce(db, config, next, presentedBy) {
   return db.tx(async (tx) => {
+    const [seen] = await tx.query(`select user_id from entitlements where source = 'apple' and external_id = $1`, [next.external_id]);
+    const candidates = [...new Set([next.owner_token, seen?.user_id, presentedBy].filter(Boolean))].sort();
+    const accounts = candidates.length
+      ? await tx.query('select id, email from users where id = any($1::uuid[]) order by id for no key update', [candidates])
+      : [];
     const [existing] = await tx.query(`select * from entitlements where source = 'apple' and external_id = $1 for update`, [next.external_id]);
+    if ((existing?.user_id ?? null) !== (seen?.user_id ?? null)) return null;
+    const account = (id) => accounts.find((entry) => entry.id === id) || null;
+
     const was = existing?.user_id ?? null;
-    let owner = null;
-    if (next.owner_token) [owner] = await tx.query('select id, email from users where id = $1 for no key update', [next.owner_token]);
-    if (!owner && existing) [owner] = await tx.query('select id, email from users where id = $1 for no key update', [existing.user_id]);
-    if (!owner && !existing && presentedBy) [owner] = await tx.query('select id, email from users where id = $1 for no key update', [presentedBy]);
+    let owner = next.owner_token ? account(next.owner_token) : null;
+    if (!owner && existing) owner = account(existing.user_id);
+    if (!owner && !existing && presentedBy) owner = account(presentedBy);
     if (!owner) return { outcome: 'no_owner', userId: null, row: existing || null, was };
 
     const others = presentedBy && owner.id !== presentedBy;
