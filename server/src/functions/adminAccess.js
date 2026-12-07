@@ -76,12 +76,20 @@ export default async function adminAccess({ db, user, body, config, apple }) {
     });
     // When Apple's last test notice arrived (see apple_check below): it shows that the keys,
     // the notification address and the signature check all work, with no phone involved.
-    const [lastTest] = await db.query(`select max(received_at) as at from apple_notifications where type = 'TEST'`, []);
+    // Per environment: a production notice is also checked against APPLE_APP_ID, so a
+    // sandbox notice arriving proves less than a production one.
+    const tests = await db.query(`select environment, max(received_at) as at from apple_notifications where type = 'TEST' group by environment`, []);
+    const lastIn = (environment) => iso(tests.find((row) => row.environment === environment)?.at);
+    const lastTest = { at: tests.reduce((latest, row) => (!latest || row.at > latest ? row.at : latest), null) };
     return {
       people,
       // How long a paid period still counts after it ends: the screen works out "access until" from it.
       grace_days: GRACE_DAYS,
-      apple: { ready: Boolean(config?.apple?.ready), last_test_notice_at: iso(lastTest?.at) },
+      apple: {
+        ready: Boolean(config?.apple?.ready),
+        last_test_notice_at: iso(lastTest.at),
+        last_test_notice: { Sandbox: lastIn('Sandbox'), Production: lastIn('Production') },
+      },
     };
   }
 

@@ -313,9 +313,14 @@ test('the owner sees the subscriber as "Subscribed (annual), iPhone app"', async
   await expect(row).toContainText(/\d{16,}/); // Apple's original transaction id
   await expect(row).not.toContainText('Test purchase');
   // the connection test: Apple is asked for a test notice, and the card shows when one arrived
-  await expect(card.getByText('No test notice received yet')).toBeVisible();
+  // in both of Apple's environments: Production is the one checked against the app's Apple ID
+  await expect(card.getByText('Sandbox: no test notice received yet')).toBeVisible();
+  await expect(card.getByText('Production: no test notice received yet')).toBeVisible();
   await card.getByRole('button', { name: 'Send a test notice from Apple' }).click();
-  await expect(card.getByText(/^Last test notice received .+/)).toBeVisible({ timeout: 15000 });
+  await expect(card.getByText('Sandbox: Apple accepted the request.')).toBeVisible();
+  await expect(card.getByText('Production: Apple accepted the request.')).toBeVisible();
+  await expect(card.getByText(/^Sandbox: last test notice received .+/)).toBeVisible({ timeout: 15000 });
+  await expect(card.getByText(/^Production: last test notice received .+/)).toBeVisible({ timeout: 15000 });
   expect(ownerTrouble).toEqual([]);
   await owner.close();
 });

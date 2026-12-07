@@ -59,6 +59,7 @@ function duplicateLine(live) {
     : 'Two subscriptions: refund one in Stripe';
 }
 
+const APPLE_ENVIRONMENTS = ['Sandbox', 'Production'];
 const dayAndTime = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 const PASS_NAMES = { invite: 'invite code access', admin: 'free access' };
@@ -71,6 +72,8 @@ export default function AccessCard() {
   const [graceDays, setGraceDays] = useState(0);
   // Apple in-app purchase: whether the server has the keys, and when Apple's last test notice arrived.
   const [apple, setApple] = useState(null);
+  // What Apple answered, per environment, the last time a test notice was asked for.
+  const [appleResults, setAppleResults] = useState([]);
   const [search, setSearch] = useState('');
   const [email, setEmail] = useState('');
   const [note, setNote] = useState('');
@@ -137,15 +140,29 @@ export default function AccessCard() {
       await load(search);
     }, 'Could not remove that access.');
 
-  // Asks Apple to send a test notice to the address set in App Store Connect. It arrives a
-  // little later, so the list is read again after a few seconds to show the time.
-  const checkApple = () =>
-    run(async () => {
-      await api.functions.invoke('adminAccess', { action: 'apple_check' });
-      setNotice('Apple was asked for a test notice. It can take a minute to arrive.');
-      setTimeout(() => load(search).catch(() => {}), 5000);
-      setTimeout(() => load(search).catch(() => {}), 20000);
-    }, 'Could not ask Apple for a test notice.');
+  // Asks Apple to send a test notice to the address set in App Store Connect, in each of
+  // its two environments: the sandbox and Production. Both matter. A Production notice is
+  // also checked against the app's Apple ID (APPLE_APP_ID), so only a Production notice
+  // arriving shows that real purchases will be heard about. Each answer is shown; the
+  // notices arrive a little later, so the list is read again after a few seconds.
+  const checkApple = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const results = [];
+    for (const environment of APPLE_ENVIRONMENTS) {
+      try {
+        await api.functions.invoke('adminAccess', { action: 'apple_check', environment });
+        results.push(`${environment}: Apple accepted the request.`);
+      } catch (err) {
+        results.push(`${environment}: ${messageOf(err, 'Could not ask Apple.')}`);
+      }
+    }
+    setAppleResults(results);
+    setTimeout(() => load(search).catch(() => {}), 5000);
+    setTimeout(() => load(search).catch(() => {}), 20000);
+    setBusy(false);
+  };
 
   if (people === false) return null;
   const rows = people || [];
@@ -309,9 +326,20 @@ export default function AccessCard() {
           >
             Send a test notice from Apple
           </button>
-          <p className="text-[10px] text-muted-foreground">
-            {apple.last_test_notice_at ? `Last test notice received ${dayAndTime(apple.last_test_notice_at)}` : 'No test notice received yet'}
-          </p>
+          <div className="text-[10px] text-muted-foreground">
+            {APPLE_ENVIRONMENTS.map((environment) => {
+              const at = apple.last_test_notice?.[environment];
+              return (
+                <p key={environment}>
+                  {at ? `${environment}: last test notice received ${dayAndTime(at)}` : `${environment}: no test notice received yet`}
+                </p>
+              );
+            })}
+            {appleResults.map((line) => (
+              <p key={line} role="status">{line}</p>
+            ))}
+            <p>A Production notice is the one that proves real purchases will be heard about.</p>
+          </div>
         </div>
       )}
     </section>

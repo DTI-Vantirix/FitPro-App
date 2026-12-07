@@ -227,8 +227,13 @@ export function createFakeApple({ bundleId = TEST_APPLE.bundleId, appAppleId = T
   };
 
   /** What Apple would put in a notification about this subscription now (not yet signed). */
-  function notificationPayload(type, subtype, id, { uuid } = {}) {
+  function notificationPayload(type, subtype, id, { uuid, environment } = {}) {
     const sub = id ? need(id) : null;
+    // A notice about no subscription (TEST) still says which app and environment it is for,
+    // when an environment is given, as Apple's own test notice does.
+    const about = !sub && environment
+      ? { data: { ...(environment === 'Production' ? { appAppleId: Number(appAppleId) } : {}), bundleId, environment } }
+      : {};
     return {
       notificationType: type,
       ...(subtype ? { subtype } : {}),
@@ -247,7 +252,7 @@ export function createFakeApple({ bundleId = TEST_APPLE.bundleId, appAppleId = T
               signedRenewalInfo: signedRenewal(id),
             },
           }
-        : {}),
+        : about),
     };
   }
 
@@ -345,7 +350,7 @@ export function createFakeApple({ bundleId = TEST_APPLE.bundleId, appAppleId = T
      * about no subscription (TEST).
      */
     notification(type, subtype, id, { uuid, environment } = {}) {
-      const payload = notificationPayload(type, subtype, id, { uuid });
+      const payload = notificationPayload(type, subtype, id, { uuid, environment });
       const signedPayload = signWith({}, payload);
       state.notifications.push({ environment: environment || (id ? need(id).environment : 'Sandbox'), at: payload.signedDate, signedPayload, uuid: payload.notificationUUID });
       return { body: JSON.stringify({ signedPayload }), uuid: payload.notificationUUID, signedPayload };

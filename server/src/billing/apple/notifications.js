@@ -104,6 +104,26 @@ export async function replayAppleNotifications({ db, apple, config, now = new Da
   return fresh;
 }
 
+// Refused notices are said in the log, or a wrong setting would be silent: with a wrong
+// APPLE_APP_ID every production notice is refused and nothing else shows it. At most one
+// line a minute for each kind of refusal (anyone can post to this address), and never
+// anything of the notice itself. (`now` and `log` are here so a test can replace them.)
+export const refusals = { everyMs: 60 * 1000, last: new Map(), now: Date.now, log: console };
+
+function logRefusal(error) {
+  const jws = error instanceof AppleJwsError ? error : null;
+  const kind = jws ? `${jws.reason}:${jws.what || ''}` : 'unreadable';
+  const now = refusals.now();
+  if (now - (refusals.last.get(kind) ?? -Infinity) < refusals.everyMs) return;
+  refusals.last.set(kind, now);
+  let why;
+  if (jws?.what === 'app_id') why = "it is signed by Apple, but for another app id. Check that APPLE_APP_ID is this app's Apple ID (App Store Connect, App Information)";
+  else if (jws?.what === 'bundle') why = 'it is signed by Apple, but for another bundle id. Check APPLE_BUNDLE_ID';
+  else if (!jws || jws.reason === 'malformed') why = 'it could not be read as a notice from Apple';
+  else why = `its signature could not be accepted (${jws.reason})`;
+  refusals.log.warn(`[billing] refused an Apple notice: ${why}. More refusals of this kind are not logged for a minute.`);
+}
+
 export function registerAppleRoutes(router) {
   router.add(
     'POST',
@@ -118,8 +138,10 @@ export function registerAppleRoutes(router) {
         if (!body || typeof body.signedPayload !== 'string') throw new AppleJwsError('malformed');
         notice = readAppleNotification(ctx.config, body.signedPayload);
       } catch (error) {
-        if (error instanceof AppleJwsError || error instanceof SyntaxError) throw new HttpError(400, 'Invalid signature.');
-        throw error;
+        if (!(error instanceof AppleJwsError || error instanceof SyntaxError)) throw error;
+        // The sender is told nothing about why; the log is (see logRefusal).
+        logRefusal(error);
+        throw new HttpError(400, 'Invalid signature.');
       }
       // A failure in here (Apple unreachable, the database down) is a 500, which is what
       // makes Apple deliver the notice again later.

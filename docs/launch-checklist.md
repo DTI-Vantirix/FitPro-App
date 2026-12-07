@@ -366,6 +366,22 @@ Everything here is done by the owner at [App Store Connect](https://appstoreconn
 12. **Build and test.** Launch-checklist step 6 (`eas build`, `eas submit`), then the sandbox test list.
 13. **Before the public submission.** In App Store Connect: put the Terms link (`https://vantrarun.onrender.com/terms`) in the app description or the licence agreement field and the privacy link in its field; add a review screenshot to each subscription and submit both with the app version (a first subscription must go in with a new version); update App Privacy to declare purchase information linked to the account; give App Review a demo account, add its email to `APPLE_SANDBOX_EMAILS`, and say in the review notes that purchases should be tried signed in to that account.
 
+**More on step 11: confirm a Production test notice arrives, and that `APPLE_APP_ID` is right.**
+`Send a test notice from Apple` asks Apple twice, once for the sandbox and once for
+Production, and shows each answer and, per environment, when a test notice last arrived.
+Both lines must show a time. The Production one is the one that counts: a Production
+notice is also checked against the app's Apple ID, the number under Apps, VantraRun, App
+Information, "Apple ID". The server uses `6840079015` unless `APPLE_APP_ID` says
+otherwise; check that this is the number App Store Connect shows, and set `APPLE_APP_ID`
+in Render if it is not. With the wrong number the sandbox line still shows a time, the
+Production line never does, and every real purchase notice would be refused. If a line
+stays empty, the service log says why, at most once a minute: `[billing] refused an Apple
+notice: it is signed by Apple, but for another app id…` (the number is wrong),
+`…for another bundle id` (`APPLE_BUNDLE_ID`), or `…its signature could not be accepted`
+(tell the builder: the signature check itself is at fault). If the page says
+`Apple did not accept the request: 401.`, the key, the issuer or the bundle id is wrong;
+no notice was sent.
+
 Two things to remember afterwards, as with Stripe:
 
 - **Turning `SUBSCRIPTIONS` off does not stop Apple billing anyone.** It stops new sales
@@ -436,11 +452,14 @@ For payments in the iPhone app (step 10):
 - **App Review and sandbox purchases.** Recommended: reviewers use the demo account, which is on the sandbox list. If a reviewer makes their own account their purchase will not open it; the alternative is to accept every sandbox purchase on the live site during review, which also lets any TestFlight tester in for free for that time.
 - **Legal review** of the two added Terms sentences and the added privacy sentences, with the rest of those pages.
 - **Apple's root certificate.** The server trusts one certificate for Apple's signatures,
-  `server/src/billing/apple/AppleRootCA-G3.pem`. It was not downloaded by the builder; it
-  is accepted because its SHA-256 fingerprint
-  (`63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79`)
-  is the one Apple publishes for "Apple Root CA - G3". Compare it once with Apple's
-  certificate authority page.
+  `server/src/billing/apple/AppleRootCA-G3.pem`, whose SHA-256 fingerprint is
+  `63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79`.
+  Apple's certificate authority page (apple.com/certificateauthority) prints no
+  fingerprint; it links the file `AppleRootCA-G3.cer`. To check: download that file from
+  Apple's page and compare its SHA-256 with the value above (in PowerShell,
+  `Get-FileHash AppleRootCA-G3.cer -Algorithm SHA256`; the same digits, without the
+  colons). This was done once already, on 2026-12-06, and it matched. Nothing to do unless
+  the committed file is ever changed.
 
 ## After each step, what to check
 
@@ -451,5 +470,5 @@ For payments in the iPhone app (step 10):
 | 5 / 6 | the app opens, signs in, and "Start a run" appears; then the phone test list on the build board |
 | 7 | the map appears in "Free run with map" on Android |
 | 9 | `requestInfo` shows your own address as `client_ip`; the service log shows `[billing] Stripe keys are for TEST mode.` (or `LIVE mode.`); after `SUBSCRIPTIONS=on`, `<site>/api/auth/options` shows `"subscriptions":true`; after a test purchase, Stripe shows the webhook delivery as succeeded |
-| 10 | the service log shows `[billing] Apple in-app purchase keys are set for com.vantrarun.app. Sandbox purchases are accepted for <n> account(s).`; on the website, Settings, Who has access, `Send a test notice from Apple` shows `Last test notice received` with a time within a minute |
+| 10 | the service log shows `[billing] Apple in-app purchase keys are set for com.vantrarun.app. Sandbox purchases are accepted for <n> account(s).`; on the website, Settings, Who has access, `Send a test notice from Apple` shows `Apple accepted the request.` for Sandbox and for Production, and within a minute `last test notice received` with a time on **both** lines (Production proves `APPLE_APP_ID` is the app's real Apple ID) |
 | 5 / 6, with the site deployed | a friend's invite link tapped in Messages or Notes opens the app on the Friends screen and says whose request was sent (Android: only after `ANDROID_CERT_SHA256` is set and the app reinstalled) |

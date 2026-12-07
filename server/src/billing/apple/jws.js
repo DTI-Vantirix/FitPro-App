@@ -18,16 +18,23 @@
 import crypto from 'node:crypto';
 
 export class AppleJwsError extends Error {
-  /** `reason`: malformed, algorithm, chain, expired or signature. */
-  constructor(reason, message = `Apple signature refused: ${reason}`) {
+  /**
+   * `reason`: malformed, algorithm, chain, expired or signature.
+   * `what`: set when the signature was Apple's and the payload was for someone else:
+   * 'bundle' (another bundle id) or 'app_id' (another app's Apple ID). It lets a log tell
+   * "the signature is bad" from "this is not our app" (a wrong APPLE_APP_ID looks the same
+   * from outside: every production notice refused).
+   */
+  constructor(reason, message = `Apple signature refused: ${reason}`, what = null) {
     super(message);
     this.name = 'AppleJwsError';
     this.reason = reason;
+    this.what = what;
   }
 }
 
-const refuse = (reason) => {
-  throw new AppleJwsError(reason);
+const refuse = (reason, what = null) => {
+  throw new AppleJwsError(reason, undefined, what);
 };
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
@@ -142,7 +149,7 @@ const ENVIRONMENTS = new Set(['Production', 'Sandbox']);
  */
 export function checkTransaction(payload, config) {
   if (!payload || typeof payload !== 'object') refuse('malformed');
-  if (payload.bundleId !== config.apple.bundleId) refuse('malformed');
+  if (payload.bundleId !== config.apple.bundleId) refuse('malformed', 'bundle');
   if (!ENVIRONMENTS.has(payload.environment)) refuse('malformed');
   if (payload.type !== 'Auto-Renewable Subscription') refuse('malformed');
   const id = payload.originalTransactionId;
@@ -177,10 +184,10 @@ export function checkNotification(payload, config) {
   const data = payload.data;
   if (data === undefined || data === null) return { id, type, subtype, environment: null, signedTransactionInfo: null };
   if (typeof data !== 'object') refuse('malformed');
-  if (data.bundleId !== config.apple.bundleId) refuse('malformed');
+  if (data.bundleId !== config.apple.bundleId) refuse('malformed', 'bundle');
   if (!ENVIRONMENTS.has(data.environment)) refuse('malformed');
   // Apple sends the app's id in production only.
-  if (data.environment === 'Production' && String(data.appAppleId ?? '') !== String(config.apple.appAppleId)) refuse('malformed');
+  if (data.environment === 'Production' && String(data.appAppleId ?? '') !== String(config.apple.appAppleId)) refuse('malformed', 'app_id');
   const signedTransactionInfo = typeof data.signedTransactionInfo === 'string' && data.signedTransactionInfo ? data.signedTransactionInfo : null;
   return { id, type, subtype, environment: data.environment, signedTransactionInfo };
 }

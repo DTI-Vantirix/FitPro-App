@@ -21,7 +21,7 @@ import { priceCheck } from '../src/functions/subscription.js';
 import { migrate } from '../src/migrate.js';
 import { chooseDb } from './open-db.js';
 import { TEST_PRICES, TEST_STRIPE, createFakeStripe, daysFromNowUnix, signBody, signedEvent } from './stripe-fake.js';
-import { replayAppleNotifications } from '../src/billing/apple/notifications.js';
+import { refusals as appleRefusals, replayAppleNotifications } from '../src/billing/apple/notifications.js';
 import { syncAppleSubscription, syncOverdueApple } from '../src/billing/apple/sync.js';
 import { TEST_APPLE, createFakeApple } from './apple-fake.js';
 
@@ -3749,7 +3749,7 @@ describe('the admin list says how long the allowance is', () => {
   test('grace_days comes from the server, so the screen never has its own copy', async () => {
     const list = await call('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'list', search: 'nobody-matches-this' } });
     assert.equal(list.status, 200);
-    assert.deepEqual(list.data, { people: [], grace_days: GRACE_DAYS, apple: { ready: false, last_test_notice_at: list.data.apple.last_test_notice_at } });
+    assert.deepEqual(list.data, { people: [], grace_days: GRACE_DAYS, apple: { ready: false, last_test_notice_at: list.data.apple.last_test_notice_at, last_test_notice: list.data.apple.last_test_notice } });
     assert.equal(GRACE_DAYS, 3);
   });
 });
@@ -4952,7 +4952,7 @@ describe('the owner sees Apple subscriptions and can test the connection', () =>
   test('the list says when the last test notice arrived', async () => {
     await db.query(`delete from apple_notifications where type = 'TEST' returning id`, []);
     const before = await access(admin, { action: 'list', search: 'nobody-by-this-name' });
-    assert.deepEqual(before.data, { people: [], grace_days: GRACE_DAYS, apple: { ready: true, last_test_notice_at: null } });
+    assert.deepEqual(before.data, { people: [], grace_days: GRACE_DAYS, apple: { ready: true, last_test_notice_at: null, last_test_notice: { Sandbox: null, Production: null } } });
 
     const sent = Date.now();
     assert.equal((await store.notify(store.fake.notification('TEST', null, null))).status, 200);
@@ -5256,5 +5256,103 @@ describe('Apple subscriptions: after the review', () => {
     assert.equal((await store.sync(missing.id)).outcome, 'not_found', 'with nothing presented there is no age to go by');
     assert.equal((await store.sync(missing.id, { presentedAt: Date.now() - 1000 })).outcome, 'not_yet');
     assert.equal((await store.sync(missing.id, { presentedAt: Date.now() - 25 * 60 * 60 * 1000 })).outcome, 'not_found');
+  });
+
+  test('a Production notice with the wrong app id is refused and logged', async () => {
+    const wes = await legacyUser('wes.wrongappid@iap.example.com');
+    const { originalTransactionId: id } = store.fake.buy({ token: wes.user.id, trial: false });
+    const lines = [];
+    const kept = { log: appleRefusals.log, now: appleRefusals.now };
+    let clock = Date.now();
+    appleRefusals.log = { warn: (line) => lines.push(line) };
+    appleRefusals.now = () => clock;
+    appleRefusals.last.clear();
+    const post = (payload, options) => store.on('POST', '/api/apple/notifications', { raw: JSON.stringify({ signedPayload: store.fake.signWith(options || {}, payload) }), headers: { 'Content-Type': 'application/json' } });
+    try {
+      const notice = () => store.fake.notificationPayload('DID_RENEW', null, id);
+      const wrongApp = () => { const p = notice(); p.data.appAppleId = 1234567890; return p; };
+
+      // signed by Apple, for Production, but not this app's Apple ID
+      assert.deepEqual(await post(wrongApp()), { status: 400, data: { error: 'Invalid signature.' } });
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /^\[billing\] refused an Apple notice: /);
+      assert.match(lines[0], /another app id/);
+      assert.match(lines[0], /APPLE_APP_ID/);
+      // the same for a Production test notice, which is what the admin's connection test sends
+      const testNotice = store.fake.notificationPayload('TEST', null, null, { environment: 'Production' });
+      assert.equal(testNotice.data.appAppleId, 6840079015);
+      testNotice.data.appAppleId = 1234567890;
+      assert.equal((await post(testNotice)).status, 400);
+      assert.equal(lines.length, 1, 'at most one line a minute for one kind of refusal');
+
+      // another bundle id, and a signature that is not Apple's, each say so in their own words
+      const otherBundle = notice();
+      otherBundle.data.bundleId = 'com.someone.else';
+      assert.equal((await post(otherBundle)).status, 400);
+      assert.equal((await post(notice(), { chain: 'other-root' })).status, 400);
+      assert.equal((await store.on('POST', '/api/apple/notifications', { raw: 'not json', headers: { 'Content-Type': 'application/json' } })).status, 400);
+      assert.equal(lines.length, 4);
+      assert.match(lines[1], /another bundle id/);
+      assert.match(lines[2], /signature could not be accepted \(chain\)/);
+      assert.match(lines[3], /could not be read/);
+      assert.ok(!/another (app|bundle) id/.test(lines[2]), 'a bad signature is not described as a wrong app');
+
+      // repeats within the minute are silent; after it, one more line
+      for (let i = 0; i < 5; i++) await post(wrongApp());
+      assert.equal(lines.length, 4);
+      clock += 61 * 1000;
+      await post(wrongApp());
+      await post(wrongApp());
+      assert.equal(lines.length, 5);
+
+      // nothing of the notice itself is logged
+      for (const line of lines) {
+        assert.ok(line.length < 320, line);
+        assert.ok(!/eyJ|[A-Za-z0-9_-]{60,}/.test(line), 'no payload, no token');
+        assert.ok(!line.includes(id));
+      }
+      // an accepted notice logs nothing
+      assert.equal((await post(notice())).status, 200);
+      assert.equal(lines.length, 5);
+    } finally {
+      Object.assign(appleRefusals, kept);
+      appleRefusals.last.clear();
+    }
+  });
+
+  test('the admin sees when a test notice last arrived from each of Apple\'s two environments', async () => {
+    await db.query(`delete from apple_notifications where type = 'TEST' returning id`, []);
+    const list = async () => (await store.on('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'list', search: 'nobody-by-this-name' } })).data.apple;
+    assert.deepEqual(await list(), { ready: true, last_test_notice_at: null, last_test_notice: { Sandbox: null, Production: null } });
+
+    assert.equal((await store.notify(store.fake.notification('TEST', null, null, { environment: 'Sandbox' }))).status, 200);
+    let seen = await list();
+    assert.ok(seen.last_test_notice.Sandbox);
+    assert.equal(seen.last_test_notice.Production, null, 'a sandbox notice says nothing about Production');
+    assert.equal(seen.last_test_notice_at, seen.last_test_notice.Sandbox);
+
+    // a Production test notice for the wrong app id is refused, and the admin sees none arrive
+    const wrong = store.fake.notificationPayload('TEST', null, null, { environment: 'Production' });
+    wrong.data.appAppleId = 1234567890;
+    appleRefusals.last.clear();
+    const kept = appleRefusals.log;
+    appleRefusals.log = { warn() {} };
+    try {
+      assert.equal((await store.on('POST', '/api/apple/notifications', { raw: JSON.stringify({ signedPayload: store.fake.signWith({}, wrong) }), headers: { 'Content-Type': 'application/json' } })).status, 400);
+    } finally {
+      appleRefusals.log = kept;
+    }
+    assert.equal((await list()).last_test_notice.Production, null);
+
+    assert.equal((await store.notify(store.fake.notification('TEST', null, null, { environment: 'Production' }))).status, 200);
+    seen = await list();
+    assert.ok(seen.last_test_notice.Production);
+    assert.ok(new Date(seen.last_test_notice_at).getTime() >= new Date(seen.last_test_notice.Sandbox).getTime());
+    // asking Apple for one, in each environment
+    for (const environment of ['Sandbox', 'Production']) {
+      const res = await store.on('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'apple_check', environment } });
+      assert.equal(res.status, 200);
+      assert.deepEqual(store.fake.callsTo('requestTestNotification').at(-1).args, { environment });
+    }
   });
 });
