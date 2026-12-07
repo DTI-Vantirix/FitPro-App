@@ -245,4 +245,29 @@ const locationPlugin = cfg.expo.plugins.find((plugin) => Array.isArray(plugin) &
 assert(locationPlugin?.[1]?.isIosBackgroundLocationEnabled && locationPlugin?.[1]?.isAndroidForegroundServiceEnabled, 'Background location is not configured.');
 assert(/^~58\./.test(pkg.dependencies['expo-location']) && /^~58\./.test(pkg.dependencies['expo-notifications']) && /^~58\./.test(pkg.dependencies['expo-speech']),
   'Run libraries must match Expo SDK 58.');
-console.log('PASS: native-only, access gate, fake/Apple/Android adapters, read-only OS permissions, no health writes/background/uploads.');
+// ---- Subscriptions bought in the app (stage 3, Apple in-app purchase) ----
+// One library, one exact version, behind one file. Nothing about a purchase goes to anyone
+// but Apple and the VantraRun server.
+assert(pkg.dependencies['expo-iap'] === '6.7.2', 'expo-iap is pinned to exactly 6.7.2.');
+assert(!deps.some((name) => /revenuecat|react-native-purchases|adapty|qonversion|superwall|glassfy|react-native-iap/i.test(name)),
+  'No other purchase library or subscription service: expo-iap only.');
+const iapPlugins = cfg.expo.plugins.filter((plugin) => plugin === 'expo-iap' || (Array.isArray(plugin) && plugin[0] === 'expo-iap'));
+assert(iapPlugins.length === 1 && iapPlugins[0] === 'expo-iap',
+  'The expo-iap plugin is the bare string, with no options: its optional third-party verification key (iapkitApiKey) can never be set.');
+assert(!JSON.stringify(cfg).includes('iapkit'), 'No IAPKit key in app.json.');
+only(/['"]expo-iap['"]/, ['src/billing/expo-iap-store.ts'], 'expo-iap may be imported by src/billing/expo-iap-store.ts only.');
+only(/kitApi|confirmWithIapkit|verifyPurchaseWithProvider|verifyPurchase\(|iapkit/i, [], "The library's own verification service is never used: the VantraRun server checks every purchase.");
+only(/com\.vantrarun\.app\.(monthly|annual)/, ['src/billing/products.ts'], 'src/billing/products.ts is the only file that names a product id.');
+// No price is written into the app: Apple's is whatever Apple returns, and the website's comes from the server.
+for (const file of [...sourceFiles(join(native, 'app')), ...sourceFiles(join(native, 'src/billing'))]) {
+  assert(!/\$\d/.test(readFileSync(file, 'utf8')), `${rel(file)} contains a dollar amount. Prices come from Apple and from the server.`);
+}
+for (const f of ['src/billing/products.ts', 'src/billing/store.ts', 'src/billing/expo-iap-store.ts', 'src/billing/fake-store.ts']) {
+  assert(existsSync(join(native, f)), `Missing ${f}`);
+}
+// The fake store, like the fake health adapter, never touches the real library.
+assert(!/expo-iap|react-native/.test(readFileSync(join(native, 'src/billing/fake-store.ts'), 'utf8').replace(/\/\*\*[\s\S]*?\*\/|\/\/.*$/gm, '')), 'The fake store must not import expo-iap or React Native.');
+// Apple's refund sheet is for testing only: the developer screen, in a development build.
+only(/\.requestRefund\??\.?\(/, ['app/spike.tsx'], 'Only the developer screen may open Apple\'s refund sheet.');
+assert(/__DEV__ &&[^\n]*Request a refund \(sandbox\)/.test(spike), 'The refund button is shown in development builds only.');
+console.log('PASS: native-only, access gate, fake/Apple/Android adapters, read-only OS permissions, no health writes/background/uploads, one purchase library.');
