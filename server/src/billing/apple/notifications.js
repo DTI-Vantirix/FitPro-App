@@ -11,7 +11,7 @@
 // No database connection or row is held while Apple is being asked.
 import { HttpError, readBody } from '../../lib/http.js';
 import { serialised } from '../queue.js';
-import { AppleJwsError, checkNotification, checkTransaction, verifyAppleJws } from './jws.js';
+import { AppleJwsError, checkNotification, checkTransaction, transactionMoment, verifyAppleJws } from './jws.js';
 import { syncAppleSubscription } from './sync.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -23,13 +23,18 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * Checks a signed notice and returns what may be read from it:
  * `{ id, type, subtype, environment, transaction }`, where `transaction` is the checked
- * `{ originalTransactionId, environment }` of the subscription it is about, or null.
+ * `{ originalTransactionId, environment, presentedAt }` of the subscription it is about
+ * (`presentedAt`: when that purchase was made), or null.
  * Throws AppleJwsError when it is not Apple's, not ours, or carries a transaction that is not.
  */
 export function readAppleNotification(config, signedPayload) {
   const roots = config.apple.roots;
   const notice = checkNotification(verifyAppleJws(signedPayload, { roots, maxBytes: MAX_NOTICE_BYTES }), config);
-  const transaction = notice.signedTransactionInfo ? checkTransaction(verifyAppleJws(notice.signedTransactionInfo, { roots }), config) : null;
+  let transaction = null;
+  if (notice.signedTransactionInfo) {
+    const payload = verifyAppleJws(notice.signedTransactionInfo, { roots });
+    transaction = { ...checkTransaction(payload, config), presentedAt: transactionMoment(payload) };
+  }
   return { id: notice.id, type: notice.type, subtype: notice.subtype, environment: notice.environment, transaction };
 }
 
@@ -51,6 +56,10 @@ export function handleAppleNotification(db, apple, config, notice) {
       // No `presentedBy`: a notice alone gives a subscription to nobody but the account
       // Apple's record names, or the one it is already on.
       const synced = await syncAppleSubscription(db, apple, config, notice.transaction);
+      // Apple's API does not know a subscription its own notice is about, and the purchase is
+      // under a day old: not an answer yet. Failing here records nothing, so Apple sends
+      // the notice again (and the daily look at its history finds it in the sandbox).
+      if (synced.outcome === 'not_yet') throw new HttpError(503, 'Apple has not confirmed this subscription yet.');
       if (synced.outcome === 'written' || synced.outcome === 'unchanged') outcome = 'handled';
     }
     await db.query(

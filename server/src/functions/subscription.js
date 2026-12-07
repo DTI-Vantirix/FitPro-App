@@ -1,6 +1,6 @@
 import { accessOf, decideAccess, isLive } from '../access.js';
 import { AppleError } from '../billing/apple/client.js';
-import { AppleJwsError, checkTransaction, verifyAppleJws } from '../billing/apple/jws.js';
+import { AppleJwsError, checkTransaction, transactionMoment, verifyAppleJws } from '../billing/apple/jws.js';
 import { appleRowOf, syncAppleSubscription } from '../billing/apple/sync.js';
 import { APPLE_PRODUCTS, APPLE_SUBSCRIPTION_GROUP, PLANS, TRIAL_DAYS } from '../billing/plans.js';
 import { StripeError } from '../billing/stripe.js';
@@ -249,6 +249,8 @@ const MAX_TRANSACTION_BYTES = 32768;
  *   other_account    it belongs to another VantraRun account
  *   sandbox_refused  a test purchase, and this account may not use those here
  *   invalid          anything else, with no reason given
+ * A purchase under a day old that Apple's own API does not know yet is none of these: the
+ * call answers 503 and the app sends it again.
  */
 async function appleClaim({ db, user, body, config, apple }) {
   // The keys, not the switch: a purchase already made is looked after whatever is on sale.
@@ -262,8 +264,11 @@ async function appleClaim({ db, user, body, config, apple }) {
   const results = [];
   for (const jws of sent) {
     let checked;
+    let presentedAt;
     try {
-      checked = checkTransaction(verifyAppleJws(jws, { roots: config.apple.roots, maxBytes: MAX_TRANSACTION_BYTES }), config);
+      const payload = verifyAppleJws(jws, { roots: config.apple.roots, maxBytes: MAX_TRANSACTION_BYTES });
+      checked = checkTransaction(payload, config);
+      presentedAt = transactionMoment(payload);
     } catch (error) {
       if (!(error instanceof AppleJwsError)) throw error;
       results.push({ original_transaction_id: null, outcome: 'invalid' });
@@ -271,13 +276,16 @@ async function appleClaim({ db, user, body, config, apple }) {
     }
     let synced;
     try {
-      synced = await syncAppleSubscription(db, apple, config, { ...checked, presentedBy: user.id });
+      synced = await syncAppleSubscription(db, apple, config, { ...checked, presentedBy: user.id, presentedAt });
     } catch (error) {
       if (!(error instanceof AppleError)) throw error;
       console.error(`[billing] ${error.message}`);
       // The app keeps the transaction and sends it again.
       throw new HttpError(502, PROVIDER_DOWN);
     }
+    // Bought minutes ago and Apple's API does not have it yet: not an answer. The whole
+    // call fails with an error the app retries, so it finishes nothing and sends it again.
+    if (synced.outcome === 'not_yet') throw new HttpError(503, 'Apple has not confirmed this purchase yet. Try again in a moment.');
     let outcome = 'invalid';
     if (synced.outcome === 'other_account' || synced.outcome === 'sandbox_refused') outcome = synced.outcome;
     else if ((synced.outcome === 'written' || synced.outcome === 'unchanged') && synced.userId === user.id) outcome = synced.was === user.id ? 'yours' : 'claimed';

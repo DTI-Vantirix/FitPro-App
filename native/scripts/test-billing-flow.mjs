@@ -70,6 +70,23 @@ await test('a purchase the server refused for good is finished, so it is not off
   assert.equal(idle.claims.length, 0);
 });
 
+await test('a purchase Apple has not confirmed yet is kept, not finished', async () => {
+  // The server answers 503 while Apple's own API does not know a purchase made minutes ago.
+  const notYet = Object.assign(new Error('Apple has not confirmed this purchase yet. Try again in a moment.'), { status: 503 });
+  const store = createFakeStore({ plans: PLANS });
+  const bought = purchase('t-notyet');
+  store.nextBuy({ kind: 'purchased', purchase: bought });
+  const api = fakeApi(notYet, notYet, { allowed: true });
+  await assert.rejects(flow.purchase(deps(api, store), MONTHLY, TOKEN), /has not confirmed this purchase yet/);
+  assert.deepEqual(store.finished, [], 'Apple still holds it as undelivered and hands it over again');
+  // Restore purchases a moment later: still not yet, still kept
+  await assert.rejects(flow.restore(deps(api, store)), /has not confirmed/);
+  assert.deepEqual(store.finished, []);
+  // and then Apple knows it
+  assert.equal(await flow.restore(deps(api, store)), 'opened');
+  assert.deepEqual(store.finished, [bought]);
+});
+
 await test('buying opens the account, or says why not', async () => {
   const store = createFakeStore({ plans: PLANS });
   store.nextBuy({ kind: 'purchased', purchase: purchase('t3') });

@@ -151,6 +151,17 @@ export function checkTransaction(payload, config) {
 }
 
 /**
+ * When the purchase in a verified transaction was made (milliseconds), or failing that
+ * when Apple signed it; null when it says neither. Used for one thing: telling "Apple
+ * does not know this yet" (minutes old) from "Apple does not know this" (sync.js).
+ */
+export function transactionMoment(payload) {
+  const usable = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+  if (usable(payload?.purchaseDate)) return payload.purchaseDate;
+  return usable(payload?.signedDate) ? payload.signedDate : null;
+}
+
+/**
  * Is this verified payload a notification about our app? Returns its id, type and
  * subtype (recorded, never acted on) and the signed transaction it carries, if any.
  * A notice with no `data` (a test notice, a summary) is about no subscription.

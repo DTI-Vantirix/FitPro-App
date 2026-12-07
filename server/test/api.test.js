@@ -5181,4 +5181,80 @@ describe('Apple subscriptions: after the review', () => {
     }
     assert.deepEqual(asked, expected);
   });
+
+  // Apple's own servers can lag a purchase by a moment: "not found" for something bought
+  // minutes ago is "not yet", and must be asked again, not thrown away.
+  const NOT_YET = { status: 503, data: { error: 'Apple has not confirmed this purchase yet. Try again in a moment.' } };
+  // A validly signed transaction for a subscription the fake Apple does not hold (yet).
+  const unknownToApple = (who, { boughtMsAgo, environment = 'Production' }) => {
+    const template = store.fake.buy({ token: who.user.id, trial: false, environment });
+    const payload = store.fake.transactionOf(template.originalTransactionId);
+    const id = `29${String(Date.now()).slice(-9)}${Math.floor(Math.random() * 900 + 100)}`;
+    const at = Date.now() - boughtMsAgo;
+    return { id, payload: { ...payload, originalTransactionId: id, transactionId: id, purchaseDate: at, originalPurchaseDate: at } };
+  };
+
+  test('a purchase Apple does not know yet is asked for again, not finished', async () => {
+    const neo = await legacyUser('neo.notyet@iap.example.com');
+    const fresh = unknownToApple(neo, { boughtMsAgo: 2 * 60 * 1000 });
+    const res = await store.claim(neo, store.fake.signWith({}, fresh.payload));
+    assert.deepEqual(res, NOT_YET, 'a retryable error: the phone keeps the transaction');
+    assert.equal(await appleRow(fresh.id), null);
+    assert.equal(store.fake.callsTo('getSubscriptionStatuses').at(-1).args.transactionId, fresh.id);
+    assert.equal(store.fake.callsTo('getSubscriptionStatuses').at(-1).args.environment, 'Production', 'asked in the environment the transaction itself names');
+
+    // a day later it is final: the phone is told, and may finish it
+    const old = unknownToApple(neo, { boughtMsAgo: 25 * 60 * 60 * 1000 });
+    const final = await store.claim(neo, store.fake.signWith({}, old.payload));
+    assert.equal(final.status, 200);
+    assert.deepEqual(final.data.results, [{ original_transaction_id: old.id, outcome: 'invalid' }]);
+
+    // with no purchase date, the moment it was signed counts
+    const undated = unknownToApple(neo, { boughtMsAgo: 0 });
+    delete undated.payload.purchaseDate;
+    assert.deepEqual(await store.claim(neo, store.fake.signWith({}, undated.payload)), NOT_YET);
+    assert.equal((await store.claim(neo, store.fake.signWith({}, { ...undated.payload, signedDate: Date.now() - 30 * 60 * 60 * 1000 }))).status, 200);
+
+    // once Apple knows it, the same transaction opens the account
+    const real = store.fake.buy({ token: neo.user.id, trial: false });
+    assert.deepEqual((await store.claim(neo, real.jws)).data.results.map((r) => r.outcome), ['claimed']);
+  });
+
+  test('a notice about a subscription Apple does not know yet is sent again by Apple', async () => {
+    const ned = await legacyUser('ned.noticenotyet@iap.example.com');
+    const noticeFor = (transaction) => {
+      const real = store.fake.buy({ token: ned.user.id, trial: false });
+      const payload = store.fake.notificationPayload('SUBSCRIBED', 'INITIAL_BUY', real.originalTransactionId);
+      payload.data.signedTransactionInfo = store.fake.signWith({}, transaction);
+      return { uuid: payload.notificationUUID, body: JSON.stringify({ signedPayload: store.fake.signWith({}, payload) }) };
+    };
+    const recorded = async (uuid) => (await db.query('select id from apple_notifications where id = $1', [uuid])).length;
+
+    const fresh = unknownToApple(ned, { boughtMsAgo: 60 * 1000 });
+    const notice = noticeFor(fresh.payload);
+    const res = await store.notify(notice);
+    assert.equal(res.status, 503, 'not a success: Apple delivers it again');
+    assert.equal(await recorded(notice.uuid), 0, 'and nothing is remembered, so the next delivery is handled');
+    assert.equal(await appleRow(fresh.id), null);
+
+    // older than a day: accepted and ignored for good
+    const old = unknownToApple(ned, { boughtMsAgo: 26 * 60 * 60 * 1000 });
+    const stale = noticeFor(old.payload);
+    assert.deepEqual(await store.notify(stale), { status: 200, data: { received: true } });
+    assert.equal(await recorded(stale.uuid), 1);
+
+    // nobody to give it to, and a sandbox purchase from an account not on the list, stay "ignored"
+    const outside = store.fake.buy({ token: null });
+    assert.equal((await store.notify(store.fake.notification('SUBSCRIBED', 'INITIAL_BUY', outside.originalTransactionId))).status, 200);
+    const sandbox = store.fake.buy({ token: ned.user.id, environment: 'Sandbox' });
+    assert.equal((await store.notify(store.fake.notification('SUBSCRIBED', 'INITIAL_BUY', sandbox.originalTransactionId))).status, 200);
+  });
+
+  test('the sweeps and the status check never wait on "not yet"', async () => {
+    const sy = await legacyUser('sy.sweepfinal@iap.example.com');
+    const missing = unknownToApple(sy, { boughtMsAgo: 0 });
+    assert.equal((await store.sync(missing.id)).outcome, 'not_found', 'with nothing presented there is no age to go by');
+    assert.equal((await store.sync(missing.id, { presentedAt: Date.now() - 1000 })).outcome, 'not_yet');
+    assert.equal((await store.sync(missing.id, { presentedAt: Date.now() - 25 * 60 * 60 * 1000 })).outcome, 'not_found');
+  });
 });

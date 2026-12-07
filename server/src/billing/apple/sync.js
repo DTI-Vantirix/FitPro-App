@@ -19,6 +19,8 @@ import { AppleJwsError, checkTransaction, verifyAppleJws } from './jws.js';
 const GRACE_MS = GRACE_DAYS * 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LIVE = new Set(['trial', 'active', 'grace']);
+// How long "Apple does not know this subscription" is taken to mean "not yet".
+const NOT_YET_MS = 24 * 60 * 60 * 1000;
 
 const isTime = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0;
 const iso = (ms) => new Date(ms).toISOString();
@@ -239,7 +241,12 @@ function verified(jws, config, what) {
  *                    brought up to date for its real owner)
  *   sandbox_refused  a sandbox purchase, and its owner is not on the sandbox list
  *   not_found        Apple does not know the subscription in that environment, or it is
- *                    not one this server takes (a family-shared copy, an unknown status)
+ *                    not one this server takes (a family-shared copy, an unknown status,
+ *                    a product that is not ours)
+ *   not_yet          Apple does not know it, but what was presented (`presentedAt`, the
+ *                    purchase date of a signed transaction) is under a day old: Apple's
+ *                    own servers can lag a purchase, so the caller must ask again later
+ *                    and must not treat it as settled
  *   no_owner         no account to give it to; nothing written
  * `userId` is the owner, `was` the account the row was on before.
  *
@@ -247,13 +254,17 @@ function verified(jws, config, what) {
  * transaction, or from inside other work queued under the same subscription.
  * Throws AppleError when Apple cannot be reached; nothing is written then.
  */
-export function syncAppleSubscription(db, apple, config, { originalTransactionId, environment, presentedBy = null }) {
+export function syncAppleSubscription(db, apple, config, { originalTransactionId, environment, presentedBy = null, presentedAt = null }) {
   const id = String(originalTransactionId);
   return serialised(appleKey(id), async () => {
     const answer = await apple.getSubscriptionStatuses(id, environment);
     const item = (answer?.items || []).find((entry) => entry.originalTransactionId === id);
     const nothing = { outcome: 'not_found', userId: null, row: null, was: null };
-    if (!item || typeof item.signedTransactionInfo !== 'string') return nothing;
+    if (!item || typeof item.signedTransactionInfo !== 'string') {
+      // Apple signed a transaction for this a moment ago and its API does not have it yet.
+      const fresh = typeof presentedAt === 'number' && Date.now() - presentedAt < NOT_YET_MS;
+      return fresh ? { ...nothing, outcome: 'not_yet' } : nothing;
+    }
 
     const transaction = verified(item.signedTransactionInfo, config, 'transaction');
     let checked;
