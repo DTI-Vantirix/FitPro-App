@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { loginWithMfa } from "@/lib/authMfa";
 import { signInWithProvider } from "@/lib/authMfaFlow";
@@ -11,6 +11,7 @@ import { LogIn, Mail, Lock, Loader2 } from "lucide-react";
 import AuthLayout from "@/components/AuthLayout";
 import GoogleIcon from "@/components/GoogleIcon";
 import { safeReturnTo } from "@/lib/authReturnTo";
+import { APPLE_DELETE_WARNING, APPLE_MANAGE_URL, APPLE_STILL_BILLED_KEY } from "@/lib/plans";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -18,6 +19,22 @@ export default function Login() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [mfaChallenge, setMfaChallenge] = useState(null);
+  // An account that was just deleted still had a subscription bought in the iPhone app
+  // (DeleteAccountDialog leaves a note). Said once: the note is removed as it is read.
+  const [stillBilled] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(APPLE_STILL_BILLED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.sessionStorage.removeItem(APPLE_STILL_BILLED_KEY);
+    } catch {
+      // no storage: nothing was noted
+    }
+  }, []);
   // Post-login destination (e.g. the MCP OAuth consent page sends users here
   // with returnTo so the grant flow can resume). Same-origin paths only.
   const returnTo = safeReturnTo();
@@ -82,6 +99,15 @@ export default function Login() {
           <span className="bg-card px-3 text-muted-foreground">or</span>
         </div>
       </div>
+
+      {stillBilled && (
+        <div role="status" className="mb-4 p-3 rounded-lg border border-border text-sm leading-relaxed">
+          {APPLE_DELETE_WARNING}{" "}
+          <a href={APPLE_MANAGE_URL} target="_blank" rel="noreferrer" className="text-primary font-medium hover:underline">
+            Open Apple&apos;s subscriptions page
+          </a>
+        </div>
+      )}
 
       {error && (
         <div className="mb-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">

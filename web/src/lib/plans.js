@@ -20,3 +20,13 @@ export const SUPPORT_EMAIL = 'info@dtisys.com';
 // "December 4, 2026", in the reader's own language and time zone.
 export const longDate = (value) =>
   value ? new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '';
+
+// A subscription bought in the iPhone app is billed by Apple and managed there: no
+// button on the website can change it. These are the two ways there that we can name.
+export const APPLE_MANAGE_URL = 'https://apps.apple.com/account/subscriptions';
+export const APPLE_MANAGE_STEPS = 'On your iPhone: Settings, your name, Subscriptions.';
+// Said before an account with an iPhone subscription is deleted, and once afterwards.
+export const APPLE_DELETE_WARNING =
+  'Your subscription was bought in the iPhone app. Deleting your account does not cancel it: Apple keeps charging until you cancel it on your iPhone, in Settings, your name, Subscriptions.';
+// Set when a deleted account still had an iPhone subscription; the sign-in page reads it once.
+export const APPLE_STILL_BILLED_KEY = 'vantrarun:apple-still-billed';

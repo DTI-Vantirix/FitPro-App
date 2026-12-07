@@ -1,8 +1,8 @@
 // Starts the real API, serving the built web app, against a throwaway database
 // for the browser tests. Everything in fitpro_e2e is wiped on every start.
 //   node e2e/start-server.mjs                 (Playwright runs this; see playwright.config.mjs)
-//   node e2e/start-server.mjs subscriptions   a second server with SUBSCRIPTIONS on and a
-//                                             stand-in for Stripe, on fitpro_e2e_subs (below)
+//   node e2e/start-server.mjs subscriptions   a second server with SUBSCRIPTIONS on and
+//                                             stand-ins for Stripe and Apple, on fitpro_e2e_subs (below)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,6 +53,15 @@ Object.assign(process.env, {
   STRIPE_WEBHOOK_SECRET: '',
   STRIPE_PRICE_MONTHLY: '',
   STRIPE_PRICE_ANNUAL: '',
+  // Nor a developer's Apple keys: with these empty the first server has no Apple at all
+  // (and so never calls it), and the second gets throwaway keys and a fake Apple
+  // (e2e/stripe-stand-in.mjs, which also answers POST /__apple/control).
+  APPLE_IAP_ISSUER_ID: '',
+  APPLE_IAP_KEY_ID: '',
+  APPLE_IAP_PRIVATE_KEY: '',
+  APPLE_BUNDLE_ID: '',
+  APPLE_APP_ID: '',
+  APPLE_SANDBOX_EMAILS: '',
 });
 
 const { createDb } = await import('../server/src/db.js');
