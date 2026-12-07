@@ -203,7 +203,10 @@ in stage 2 for the website; the phone uses it from stage 3. Nothing was removed.
   `429` after 20 calls in 15 minutes, `503 "Subscriptions are not available right now."`
   when the server has no Apple keys, and
   `502 "We could not reach the payment provider. Try again in a moment."` when Apple
-  cannot be asked. **The app finishes a transaction with Apple only after it has a result
+  cannot be asked, and
+  `503 "Apple has not confirmed this purchase yet. Try again in a moment."` when Apple's
+  own servers do not know a purchase made less than a day ago (they can lag by a moment;
+  after a day the transaction is answered `invalid`). **The app finishes a transaction with Apple only after it has a result
   for it**; on a network error or any error status it finishes nothing and sends the
   transaction again later (Apple hands it back the next time the app opens).
 

@@ -5441,4 +5441,85 @@ describe('Apple subscriptions: after the review', () => {
       await both.close();
     }
   });
+
+  test('changing from monthly to annual on the same subscription updates the plan', async () => {
+    const pat = await legacyUser('pat.planchange@iap.example.com');
+    const { originalTransactionId: id, jws } = store.fake.buy({ token: pat.user.id, plan: 'monthly', trial: false });
+    await store.claim(pat, jws);
+    assert.equal((await appleRow(id)).plan, 'monthly');
+    // They switch plan in Apple's own sheet: same subscription group, same original transaction id.
+    const annualEnd = Date.now() + 365 * DAY_MS;
+    store.fake.set(id, {
+      transaction: { productId: 'com.vantrarun.app.annual', transactionId: `${id}9`, purchaseDate: Date.now(), expiresDate: annualEnd },
+      renewal: { productId: 'com.vantrarun.app.annual', autoRenewProductId: 'com.vantrarun.app.annual' },
+    });
+    assert.deepEqual(await store.notify(store.fake.notification('DID_CHANGE_RENEWAL_PREF', 'UPGRADE', id)), { status: 200, data: { received: true } });
+    const row = await appleRow(id);
+    assert.deepEqual([row.plan, row.status, row.expires_at.getTime(), row.user_id], ['annual', 'active', annualEnd, pat.user.id]);
+    assert.equal((await appleRows(id)).length, 1, 'the same row, not a second one');
+    const status = await store.subscription(pat, { action: 'status' });
+    assert.deepEqual([status.data.apple.subscription.plan, status.data.paid, status.data.duplicate], ['annual', 'apple', false]);
+    assert.equal((await store.access(pat)).data.plan, 'annual');
+    // and back again, through the app's own hand-over this time
+    store.fake.set(id, { transaction: { productId: 'com.vantrarun.app.monthly' }, renewal: { productId: 'com.vantrarun.app.monthly', autoRenewProductId: 'com.vantrarun.app.monthly' } });
+    assert.deepEqual((await store.claim(pat, store.fake.signedTransaction(id))).data.results.map((r) => r.outcome), ['yours']);
+    assert.equal((await appleRow(id)).plan, 'monthly');
+  });
+
+  test('one subscription never opens two accounts', async () => {
+    const open = async (who) => (await store.runs(who)).status === 200;
+    const owners = async (id) => (await appleRows(id)).map((r) => r.user_id);
+    const outcomes = (res) => res.data.results.map((r) => r.outcome);
+
+    // 1. Restore on a second account is refused while the first account has it.
+    const ava = await legacyUser('ava.onlyone@iap.example.com');
+    const ben = await legacyUser('ben.onlyone@iap.example.com');
+    const outside = store.fake.buy({ token: null, trial: false }); // bought outside the app: no account named
+    assert.deepEqual(outcomes(await store.claim(ava, outside.jws)), ['claimed']);
+    const refused = await store.claim(ben, store.fake.signedTransaction(outside.originalTransactionId));
+    assert.deepEqual(outcomes(refused), ['other_account']);
+    assert.equal(refused.data.allowed, false);
+    assert.deepEqual([await open(ava), await open(ben)], [true, false]);
+    assert.deepEqual(await owners(outside.originalTransactionId), [ava.user.id]);
+    // both at the same moment, for a subscription nobody has claimed: exactly one gets it
+    const cat = await legacyUser('cat.onlyone@iap.example.com');
+    const dan = await legacyUser('dan.onlyone@iap.example.com');
+    const contested = store.fake.buy({ token: null, trial: false });
+    const race = await Promise.all([store.claim(cat, contested.jws), store.claim(dan, contested.jws)]);
+    assert.deepEqual(race.map((r) => outcomes(r)[0]).sort(), ['claimed', 'other_account']);
+    assert.equal((await owners(contested.originalTransactionId)).length, 1);
+    assert.equal([await open(cat), await open(dan)].filter(Boolean).length, 1);
+    // a notice, the sweep and the status check change nothing about who has it
+    await store.notify(store.fake.notification('DID_RENEW', null, outside.originalTransactionId));
+    await store.access(ben);
+    assert.deepEqual(await owners(outside.originalTransactionId), [ava.user.id]);
+    assert.equal(await open(ben), false);
+
+    // 2. Resubscribing while signed in to another account moves the subscription.
+    const eve = await legacyUser('eve.onlyone@iap.example.com');
+    const fay = await legacyUser('fay.onlyone@iap.example.com');
+    const { originalTransactionId: id, jws } = store.fake.buy({ token: eve.user.id, trial: false });
+    assert.deepEqual(outcomes(await store.claim(eve, jws)), ['claimed']);
+    store.fake.set(id, { status: 2, transaction: { expiresDate: Date.now() - 1000 } });
+    await store.notify(store.fake.notification('EXPIRED', 'VOLUNTARY', id));
+    assert.deepEqual([await open(eve), await open(fay)], [false, false]);
+    // the same Apple account subscribes again, in the app, signed in to Fay's account
+    store.fake.renew(id);
+    store.fake.set(id, { transaction: { appAccountToken: fay.user.id }, renewal: { appAccountToken: fay.user.id } });
+    // Apple's notice arrives first, then the app's own hand-over: the row moves once and stays
+    await store.notify(store.fake.notification('SUBSCRIBED', 'RESUBSCRIBE', id));
+    assert.deepEqual(await owners(id), [fay.user.id]);
+    assert.deepEqual(outcomes(await store.claim(fay, store.fake.signedTransaction(id))), ['yours']);
+    assert.deepEqual([await open(eve), await open(fay)], [false, true]);
+    // the first account cannot take it back: not with an old transaction, not with the current one
+    assert.deepEqual(outcomes(await store.claim(eve, jws)), ['other_account']);
+    assert.deepEqual(outcomes(await store.claim(eve, store.fake.signedTransaction(id))), ['other_account']);
+    assert.deepEqual(await owners(id), [fay.user.id]);
+    assert.deepEqual([await open(eve), await open(fay)], [false, true]);
+    assert.deepEqual(await entitlementsOf(eve.user.id), []);
+
+    // Across everything above: no subscription has two rows, and none opens two accounts.
+    const doubled = await db.query(`select external_id from entitlements where source = 'apple' group by external_id having count(*) > 1`, []);
+    assert.deepEqual(doubled, []);
+  });
 });

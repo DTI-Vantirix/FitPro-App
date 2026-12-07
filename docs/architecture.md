@@ -246,7 +246,9 @@ Server API (`GET /inApps/v1/subscriptions/{id}`), whose signed parts are checked
   the notice's type, subtype and status decide nothing);
 - when an account with an Apple row asks for its access status and is about to be told
   "no" (the same once-in-five-minutes limit as Stripe, shared);
-- once a day, for Apple rows that say running but whose period has passed (at most 50 a run);
+- once a day, for Apple rows that say running but whose period has passed (at most 50 a
+  run, the most recently lapsed first, so a lost renewal comes before a payment Apple has
+  been retrying for weeks);
 - once a day, for every notice of the last three days that Apple could not deliver
   (Get Notification History). This is what finds a refund whose notice was lost: a
   refunded row is not overdue, so the check above would never look at it;
@@ -266,7 +268,20 @@ production; the sandbox never retries, which the daily look at the history cover
 | status 4 (Apple's Billing Grace Period) | `grace` | Apple's `gracePeriodExpiresDate` minus `GRACE_DAYS`, never earlier than `expiresDate`: access ends when Apple says the grace period does |
 | status 3 (billing retry) | `grace` | `expiresDate`, so access lasts `GRACE_DAYS` (3) more and no longer |
 | status 2 (expired) | `expired` | `expiresDate` |
-| anything else, a live status with no expiry date, or a copy shared through Family Sharing | nothing is written | |
+| anything else, a live status with no expiry date, a copy shared through Family Sharing, or a product that is not one of our two | nothing is written (and a row that was open for a subscription now on an unknown product is set to `expired`) | |
+
+When Apple's API does not know a subscription that a signed transaction names, and that
+purchase is under a day old, the answer is "not yet", not "no": the claim answers 503 (the
+phone keeps the transaction) and a notice answers 503 (Apple sends it again). After a day
+it is final.
+
+A notice that is refused answers `400` and says nothing about why; the log does, at most
+one line a minute per kind (`[billing] refused an Apple notice: …`), telling a bad
+signature from a notice that is Apple's but for another app id (`APPLE_APP_ID`) or
+bundle id.
+
+When a row is written, the accounts that could own the subscription are locked before
+the subscription's row: the order account deletion uses, so the two cannot deadlock.
 
 Unlike a Stripe row, an Apple row is always a whole copy of Apple's answer, `revoked`
 included: Apple keeps one original transaction id when a person subscribes again after a
@@ -300,7 +315,7 @@ Settings and what they switch on:
 With any of the three missing (or a private key that cannot be read) the server starts
 as usual, says so once in its log, never calls Apple, and the notification address
 answers 404. Website checkout is refused for an account that has an Apple subscription
-on record, so nobody is sold a second one; if someone does pay in both stores, both
+that still opens the account or whose payment Apple is retrying, so nobody is sold a second one (a stale Apple row is checked with Apple first); if someone does pay in both stores, both
 rows are kept, the status says `duplicate`, and the owner refunds the website one.
 
 Deleting an account does not, and cannot, cancel an Apple subscription: only the person
