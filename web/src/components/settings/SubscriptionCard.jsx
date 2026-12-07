@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Check, CreditCard } from 'lucide-react';
 import { api } from '@/api/client';
-import { PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, longDate, planById } from '@/lib/plans';
+import { APPLE_MANAGE_URL, PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, longDate, planById } from '@/lib/plans';
 
 // The website subscription of the signed-in person: what it is, when it renews or
 // ends, and the way to Stripe's pages for the card, invoices and cancelling.
@@ -10,6 +10,45 @@ import { PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, longDate, planById } from '@/lib/
 // nothing here. Cancelling is two taps: "Cancel subscription", then Stripe's confirmation.
 const outline =
   'rounded-full border border-border px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:border-primary/60 disabled:opacity-50';
+
+// A subscription bought in the iPhone app. Apple bills it, sets its price and is the only
+// place it can be changed or cancelled, so this card shows no price and has no buttons:
+// only where it stands and the way to Apple's own page.
+function AppleSubscription({ subscription, duplicate }) {
+  const plan = planById(subscription.plan);
+  const date = longDate(subscription.expires_at);
+  let line;
+  if (subscription.status === 'grace') line = 'Apple could not take your last payment. Update your payment method in your Apple account to keep access.';
+  else if (subscription.cancel_at_period_end) line = `Ends on ${date}.`;
+  else if (subscription.status === 'trial') line = `Free trial. Ends on ${date}.`;
+  else line = `Renews on ${date}.`;
+
+  return (
+    <section className="panel space-y-3 p-5">
+      <div>
+        <h2 className="font-heading text-base">Subscription</h2>
+        <p className="mt-1 text-sm text-foreground">
+          {plan ? `${plan.name} plan, bought in the iPhone app` : 'VantraRun subscription, bought in the iPhone app'}
+        </p>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{line}</p>
+      </div>
+
+      {duplicate && (
+        <p className="vr-notice px-3.5 py-2.5 text-xs">
+          You have two subscriptions, one on the website and one in the iPhone app. Email {SUPPORT_EMAIL} and we will
+          refund the website one.
+        </p>
+      )}
+
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Apple bills this subscription. Manage or cancel it on your iPhone: Settings, your name, Subscriptions.
+      </p>
+      <a href={APPLE_MANAGE_URL} target="_blank" rel="noreferrer" className="inline-block text-xs font-medium text-primary hover:underline">
+        Open Apple&apos;s subscriptions page
+      </a>
+    </section>
+  );
+}
 
 export default function SubscriptionCard() {
   const [params, setParams] = useSearchParams();
@@ -37,6 +76,10 @@ export default function SubscriptionCard() {
     next.delete('billing');
     setParams(next, { replace: true });
   }, [status, params, setParams]);
+
+  // Paid for in the iPhone app: Apple's to manage, so a different card with no buttons.
+  const viaApple = status?.apple?.subscription && (status.paid === 'apple' || !status.subscription);
+  if (viaApple) return <AppleSubscription subscription={status.apple.subscription} duplicate={Boolean(status.duplicate)} />;
 
   const subscription = status?.subscription;
   if (!subscription) return null;
@@ -97,7 +140,9 @@ export default function SubscriptionCard() {
 
       {status.duplicate && (
         <p className="vr-notice px-3.5 py-2.5 text-xs">
-          You have two subscriptions. Email {SUPPORT_EMAIL} and we will refund one.
+          {status.apple?.subscription
+            ? `You have two subscriptions, one on the website and one in the iPhone app. Email ${SUPPORT_EMAIL} and we will refund the website one.`
+            : `You have two subscriptions. Email ${SUPPORT_EMAIL} and we will refund one.`}
         </p>
       )}
 

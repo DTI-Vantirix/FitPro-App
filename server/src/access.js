@@ -67,6 +67,28 @@ export async function accessOf(db, user) {
   return decideAccess(user, rows);
 }
 
+/**
+ * The same answer with two things the phone needs to decide how long it may be used
+ * with no signal (docs/native-contract.md):
+ *  - `renews`: the subscription the answer reports is running and set to renew (a trial
+ *    or a paid period, not cancelled, no payment being retried);
+ *  - `free_pass`: the account also holds a live invite code or free pass, so its access
+ *    does not end with any paid period.
+ * Kept out of decideAccess: the admin list spreads that answer into each person.
+ */
+export async function accessForDevice(db, user) {
+  if (user?.role === 'admin' || !user?.id) return { ...(await accessOf(db, user)), renews: false, free_pass: false };
+  const rows = await db.query('select * from entitlements where user_id = $1', [user.id]);
+  const found = decideAccess(user, rows);
+  const live = rows.filter((row) => isLive(row));
+  const reported = live.sort(better)[0];
+  return {
+    ...found,
+    renews: Boolean(reported && PAID_SOURCES.has(reported.source) && (reported.status === 'trial' || reported.status === 'active') && !reported.cancel_at_period_end),
+    free_pass: live.some((row) => FREE_SOURCES.has(row.source)),
+  };
+}
+
 export const hasAccess = async (db, user) => (await accessOf(db, user)).allowed;
 
 // What an account without access is told. It names only what is on offer: while

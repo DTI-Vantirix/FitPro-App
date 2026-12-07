@@ -12,6 +12,12 @@
 //                                          { action: 'refund' | 'state', email }, or
 //                                          { action: 'cancel-next-checkout' }: the next person
 //                                          to reach checkout presses Back instead of paying
+//
+// Apple has a stand-in too (server/test/apple-fake.js, which signs with its own certificate
+// chain), for an account that pays in the iPhone app. There is no phone in these tests:
+//   POST /__apple/control                  { email, do: 'buy' | 'set' | 'renew' | 'refund' | 'state', ... }
+//                                          changes the fake and posts the signed notice Apple
+//                                          would send to /api/apple/notifications
 import http from 'node:http';
 
 export async function startSellingServer({ baseUrl, port }) {
@@ -20,19 +26,76 @@ export async function startSellingServer({ baseUrl, port }) {
   const { createDb } = await import('../server/src/db.js');
   const { loadRegistry } = await import('../server/src/entities/registry.js');
   const { TEST_STRIPE, createFakeStripe, signedEvent } = await import('../server/test/stripe-fake.js');
+  const { TEST_APPLE, createFakeApple } = await import('../server/test/apple-fake.js');
 
   const loaded = loadConfig();
   // Made-up Stripe ids; `selling` is what the switch plus the four settings give in production.
-  const config = { ...loaded, subscriptions: true, stripe: TEST_STRIPE, selling: true };
+  // The same for Apple: throwaway keys and the fake's own root certificate.
+  const config = { ...loaded, subscriptions: true, stripe: TEST_STRIPE, selling: true, apple: TEST_APPLE, sellingInApp: true };
   const db = createDb(config.databaseUrl);
   const registry = await loadRegistry(db);
   const fake = createFakeStripe({
     checkoutUrl: (session) => `${baseUrl}/__stripe/checkout?session=${encodeURIComponent(session.id)}`,
     portalUrl: (portal) => `${baseUrl}/__stripe/portal?id=${encodeURIComponent(portal.id)}`,
   });
-  const handle = createApp({ db, config, registry, stripe: fake });
+  const fakeApple = createFakeApple();
+  // Posts a notice to this server's own address for them, as Apple would.
+  async function sendAppleNotice(notice) {
+    const res = await fetch(`${baseUrl}/api/apple/notifications`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: notice.body });
+    return res.status;
+  }
+  // "Send a test notice from Apple": Apple answers at once and posts the TEST notice a moment later.
+  const askForTestNotice = fakeApple.requestTestNotification;
+  const apple = {
+    ...fakeApple,
+    async requestTestNotification(environment) {
+      const answer = await askForTestNotice(environment);
+      setTimeout(() => sendAppleNotice(fakeApple.notification('TEST', null, null, { environment })).catch(() => {}), 300);
+      return answer;
+    },
+  };
+  const handle = createApp({ db, config, registry, stripe: fake, apple });
   let eventsSent = 0;
   let cancelNextCheckout = false;
+  // Which Apple subscription (original transaction id) an account's email bought.
+  const appleBought = new Map();
+
+  // What Apple, or the person in their iPhone's settings, does behind the scenes. Each
+  // change is followed by the signed notice Apple would post.
+  //   { email, do: 'buy', plan, trial }        a purchase in the app, signed in to that account
+  //   { email, do: 'set', status, transaction, renewal, notice }   any change (see the fake's `set`)
+  //   { email, do: 'renew' }                    the next period is paid for (or they subscribe again)
+  //   { email, do: 'refund' }                   Apple gives the money back
+  //   { email, do: 'state' }                    what the fake holds, and whether the account exists
+  async function appleControl(body) {
+    const email = String(body.email || '').toLowerCase();
+    const [user] = await db.query('select id from users where lower(email) = $1', [email]);
+    if (body.do === 'buy') {
+      if (!user) throw new Error(`no account for ${email}`);
+      const bought = fakeApple.buy({ token: user.id, plan: body.plan || 'monthly', trial: body.trial !== false, environment: body.environment || 'Production' });
+      appleBought.set(email, bought.originalTransactionId);
+      return { id: bought.originalTransactionId, notice: await sendAppleNotice(fakeApple.notification('SUBSCRIBED', 'INITIAL_BUY', bought.originalTransactionId)) };
+    }
+    const id = appleBought.get(email);
+    if (!id) throw new Error(`no Apple subscription for ${email}`);
+    if (body.do === 'state') {
+      const held = fakeApple.state.subscriptions.get(id);
+      return { account: Boolean(user), subscription: { id, status: held.status, autoRenewStatus: held.renewal.autoRenewStatus } };
+    }
+    if (body.do === 'set') {
+      fakeApple.set(id, { status: body.status, transaction: body.transaction, renewal: body.renewal });
+      return { notice: await sendAppleNotice(fakeApple.notification(body.notice || 'DID_CHANGE_RENEWAL_STATUS', null, id)) };
+    }
+    if (body.do === 'renew') {
+      fakeApple.renew(id);
+      return { notice: await sendAppleNotice(fakeApple.notification('DID_RENEW', null, id)) };
+    }
+    if (body.do === 'refund') {
+      fakeApple.refund(id);
+      return { notice: await sendAppleNotice(fakeApple.notification('REFUND', null, id)) };
+    }
+    throw new Error(`unknown Apple control action ${body.do}`);
+  }
 
   const json = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -116,6 +179,9 @@ export async function startSellingServer({ baseUrl, port }) {
       }
       if (url.pathname === '/__stripe/control' && req.method === 'POST') {
         return json(res, 200, await control(await readJson(req)));
+      }
+      if (url.pathname === '/__apple/control' && req.method === 'POST') {
+        return json(res, 200, await appleControl(await readJson(req)));
       }
       return await handle(req, res);
     } catch (error) {

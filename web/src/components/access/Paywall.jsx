@@ -4,7 +4,7 @@ import { LogOut } from 'lucide-react';
 import { api } from '@/api/client';
 import InviteCodeForm from '@/components/access/InviteCodeForm';
 import DeleteAccountDialog from '@/components/privacy/DeleteAccountDialog';
-import { ANNUAL_SAVING, PLANS, PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, TRIAL_DAYS, planById } from '@/lib/plans';
+import { ANNUAL_SAVING, APPLE_MANAGE_STEPS, APPLE_MANAGE_URL, PLANS, PLUS_TAX, REFUND_DAYS, SUPPORT_EMAIL, TRIAL_DAYS, planById } from '@/lib/plans';
 
 // What a signed-in person without access sees when the server is selling: the two
 // plans, the terms, and the way to Stripe's checkout. Paying happens on Stripe's own
@@ -198,7 +198,9 @@ export default function Paywall({ email, onAllowed, fallback }) {
     );
   }
 
-  if (!status.selling && status.subscription?.status !== 'grace') return fallback;
+  // Apple is retrying a payment for a subscription bought in the iPhone app.
+  const appleRetrying = status.apple?.subscription?.status === 'grace';
+  if (!status.selling && status.subscription?.status !== 'grace' && !appleRetrying) return fallback;
 
   const inviteCode = (
     <div className="mt-5 border-t border-border pt-4">
@@ -228,6 +230,26 @@ export default function Paywall({ email, onAllowed, fallback }) {
         <button type="button" onClick={updateCard} disabled={busy} className={primaryButton}>
           {busy ? 'Opening…' : 'Update payment details'}
         </button>
+        {inviteCode}
+      </Shell>
+    );
+  }
+
+  // A subscription bought in the iPhone app that no longer opens the account because
+  // Apple is retrying a payment and the allowance has run out. Only Apple can put that
+  // right, so nothing is sold here (the server refuses checkout for this account too).
+  // Any other Apple row on a closed account is a stale copy, not a failed payment: the
+  // ordinary paywall below is shown, and the server asks Apple before it sells.
+  if (appleRetrying) {
+    return (
+      <Shell email={email}>
+        <h1 className="font-heading text-2xl leading-tight">Apple could not take your last payment</h1>
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+          Update your payment method in your Apple account to get back in. {APPLE_MANAGE_STEPS}
+        </p>
+        <a href={APPLE_MANAGE_URL} target="_blank" rel="noreferrer" className="mt-3 inline-block text-xs font-medium text-primary hover:underline">
+          Open Apple&apos;s subscriptions page
+        </a>
         {inviteCode}
       </Shell>
     );

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { registerAuthRoutes } from './auth/routes.js';
 import { authenticate } from './auth/users.js';
+import { createApple } from './billing/apple/client.js';
+import { registerAppleRoutes } from './billing/apple/notifications.js';
 import { createStripe } from './billing/stripe.js';
 import { registerBillingRoutes } from './billing/webhook.js';
 import { registerEntityRoutes } from './entities/routes.js';
@@ -36,8 +38,9 @@ function databaseError(error) {
   return null;
 }
 
-// `stripe` is the one object that talks to Stripe (src/billing/stripe.js). Tests pass a fake.
-export function createApp({ db, config, registry, stripe = createStripe(config) }) {
+// `stripe` is the one object that talks to Stripe (src/billing/stripe.js) and `apple` the
+// one that talks to Apple (src/billing/apple/client.js). Tests pass fakes.
+export function createApp({ db, config, registry, stripe = createStripe(config), apple = createApple(config) }) {
   const entities = createEntityService(db, registry);
   const router = new Router();
 
@@ -52,6 +55,7 @@ export function createApp({ db, config, registry, stripe = createStripe(config) 
   registerEntityRoutes(router, entities);
   registerFunctionRoutes(router);
   registerBillingRoutes(router);
+  registerAppleRoutes(router);
   registerUploadRoutes(router);
   registerErrorRoutes(router);
   registerWellKnownRoutes(router);
@@ -128,6 +132,7 @@ export function createApp({ db, config, registry, stripe = createStripe(config) 
         db,
         config,
         stripe,
+        apple,
         body: wantsJson && !match.raw ? await readJson(req) : {},
         user: await authenticate(req, db, config),
       };

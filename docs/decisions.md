@@ -295,6 +295,180 @@ card say "plus tax where it applies"; the Terms and the privacy policy name Link
 seller. A refund made by Link arrives as the same `charge.refunded` notice, so access
 ends the same way.
 
+**2026-12-06 — Subscriptions stage 3: Apple in-app purchase and the phone paywall.** Plan:
+`docs/superpowers/plans/2026-12-04-subscriptions-stage3-apple.md`. A person without
+access can subscribe inside the iPhone app through Apple, is let in on the phone and the
+website, can restore the purchase after a reinstall, and sees one subscription with the
+right place to manage it whichever store they paid in. The phone's invite screen
+becomes the paywall where the server sells, and sign-up on the phone needs no code
+there. With `SUBSCRIPTIONS` off, or with no Apple settings, nothing a tester sees
+changes. Nothing has been registered or changed at Apple, and nothing has been tried
+against Apple yet: every test uses a fake (see "Not verified" below).
+
+- **Library: `expo-iap`, pinned to exactly 6.7.2.** Its set-up page names Expo SDK 58 /
+  React Native 0.88 as the validated baseline, it has a config plugin, and Expo's own
+  guide lists it. `react-native-iap` ended Expo support; the only other library Expo
+  lists is RevenueCat's, a third party the design rejects. The plugin is the bare string
+  `"expo-iap"`: its optional `iapkitApiKey` (a third-party verification service) is never
+  set, and `check-boundaries.mjs` enforces that, that only
+  `src/billing/expo-iap-store.ts` imports the library, and that its verification helpers
+  are never called.
+- **No Apple package on the server; `node:crypto` is enough.** `jws.js` checks the three
+  certificates, the two signatures, Apple's marker extensions (found by searching the raw
+  certificate, because `X509Certificate.extensions` is not on Node 22), the dates and the
+  ES256 signature. What it costs: code we own, and no online revocation (OCSP) check.
+  That gap is covered by the next rule.
+- **Ask Apple, do not trust the notice (or the app).** A verified transaction or
+  notification is read for its original transaction id, environment and bundle id only.
+  Everything else comes from `GET /inApps/v1/subscriptions/{id}`, verified again. Apple
+  is never called inside a database transaction.
+- **Who owns an Apple subscription.** The account named by `appAccountToken` on Apple's
+  latest transaction, always (a row on another account moves); otherwise the account the
+  row is on; otherwise the first signed-in account that presents a valid transaction.
+  Restore from another account is refused: `This Apple subscription is already linked to
+  another VantraRun account. Sign in to that account, or delete it and then choose
+  Restore purchases here.` A notification alone creates a row only for the account the
+  token names. Family-shared copies are refused; Family Sharing stays off.
+- **Sandbox purchases do not open accounts, except for named test accounts**
+  (`APPLE_SANDBOX_EMAILS`, VantraRun emails; `*` only outside production). The reason it
+  is a list and not a flat "no": every TestFlight build talks to the hosted site, and
+  Apple's reviewers buy in the sandbox against the production server.
+- **An Apple row is always a whole copy of Apple's answer, `revoked` included.** Unlike a
+  Stripe row it can come back from `revoked`, because Apple keeps one original
+  transaction id across a resubscribe and can reverse a refund.
+- **Selling needs the switch and the keys; looking after payers needs only the keys**, as
+  in stage 2.
+- **Apple's Billing Grace Period and our 3 days.** The row is dated so access ends when
+  Apple says the grace period ends, or 3 days after the paid period when Apple gives
+  none. Recommended in App Store Connect: on, 3 days (owner's decision).
+- **Deleting an account does not, and cannot, cancel an Apple subscription.** The server
+  deletes at once and says so (`apple_subscription`); the website and the app tell the
+  person before and after. A new account can later restore it: they are still paying.
+- **Prices: the app shows what Apple returns.** No in-app price is in the code
+  (`check-boundaries.mjs` refuses a dollar amount under `app/` and `src/billing/`). The
+  website prices beside "Subscribe on the website" come from the server's status.
+
+**Decided while building stage 3 (the plan was silent or did not fit).**
+
+- *Three answers grew, so the existing tests that compared them whole changed.* `subscription` status now
+  carries `paid`, `apple` and `web`; `DELETE /api/auth/me` carries `apple_subscription`;
+  `adminAccess` list carries `apple`. Tests that compared whole answers were given the
+  new fields, nothing else. The test of the entitlements table now gives its Apple row an
+  environment, which migration 008 requires.
+- *The Apple root certificate was not downloaded.* It was written from the published
+  certificate and is accepted only because its SHA-256 fingerprint equals the one on
+  Apple's trust-store list (`APPLE_ROOT_G3_SHA256`; a test compares). The owner should
+  compare that fingerprint with Apple's page once.
+- *Notification history is asked with `onlyFailures: true`*, as the plan says to if the
+  field exists. The field is from memory of Apple's request type and was not re-read on
+  Apple's page (the build made no network calls to Apple). If Apple refuses the field
+  the daily look at the history fails, is logged, and nothing else is affected.
+- *A notice about a subscription nobody here owns is recorded* (its id only), so a repeat
+  costs no call to Apple. No entitlement is written.
+- *`replayAppleNotifications` lives in `notifications.js`*, not `sync.js`, so the two files
+  do not import each other.
+- *The stand-in for Apple in the browser tests is in `e2e/stripe-stand-in.mjs`*, where the
+  selling server is made; `e2e/start-server.mjs` only clears the Apple settings.
+- *Website checkout is refused for any Apple subscription on record that has not ended*,
+  before Stripe is asked anything, so no Stripe customer is made for an iPhone subscriber.
+- *The website's paywall shows the Apple screen for any Apple subscription on record*
+  when the account is closed, not only one in `grace`: the server refuses checkout in
+  the same cases, so offering plans there would only lead to a refusal.
+- *Offline use on the phone* (the lengths were changed after review, see below). What the server last said is kept with the sign-in. With
+  nothing kept (a sign-in from before this build) the phone behaves as before. A "no" is
+  remembered only where the server sells subscriptions, so an invite-only server behaves
+  exactly as it did.
+- *The phone's health-import upload (`src/ingestion/activity-sync.ts`) does not report a
+  lost subscription to the gate.* Its tests load it with a fixed list of imports; every
+  other API module reports, and the gate also looks again each time the app comes to the
+  front.
+- *The paywall has two buttons the plan does not list*: `Check access again` (beside the
+  website button, the same look the app does on coming to the front) and `Check again`
+  on the payment-failed screens.
+- *While the access check is still running, the phone shows the old "Checking your
+  invite…" card*, also where subscriptions are sold: whether they are sold is only known
+  once the check answers.
+- *Apple's refund sheet* is reached by `beginRefundRequestIOS`, which exists in 6.7.2. The
+  button is on the developer screen and only in a development build.
+
+**2026-12-06 — Changed after an independent review of stage 3.** Each has a test that
+failed before the change.
+
+- *Offline use on the phone: 30 days when the subscription renews, no limit behind a free
+  pass. A deliberate change from the plan,* which bounded offline use at the paid period
+  plus 3 days for every subscriber. That locks out someone who is paid up: a runner at a
+  trailhead with no signal, the morning after a monthly renewal the phone has not heard
+  about, would be refused a product they are paying for. Now: when the last answer said
+  the subscription renews (trial or active, not cancelled), offline use lasts to the end
+  of the paid period plus 30 days; when it is cancelled or a payment is being retried,
+  plus 3 days as before; when the account also holds an invite code or a free pass, no
+  limit. The server says both (`renews`, `free_pass` in the `inviteAccess` status). What
+  it costs: someone whose renewal failed and who then keeps the phone offline can record
+  runs for up to 30 days; none of them upload until they pay, because the server checks
+  every upload.
+- *"Apple does not know this subscription" is "not yet" for a day.* When Apple's API
+  answers not-found for a subscription a signed transaction names, in the environment
+  that transaction names, and the purchase is under 24 hours old, the claim answers 503
+  (the phone keeps the transaction and sends it again) and the notice answers 503 (Apple
+  sends it again). Older than that it is final, as before. The age is the transaction's
+  `purchaseDate`, or its `signedDate` when there is none.
+- *A product that is not one of ours never becomes access.* Nothing is written for it. A
+  row that was open for the same subscription (its product changed to one we do not
+  know) is set to `expired`, kept rather than deleted, so a later answer about one of our
+  products revives it. Chosen as the safest: no access on the strength of an older answer.
+- *Refused notices are logged*, at most one line a minute per kind, saying whether the
+  signature was bad or the notice was Apple's but for another app id or bundle id, and
+  never anything of the notice. The admin's test notice is asked for in the sandbox and
+  in Production, and the card shows each: only a Production notice is checked against
+  `APPLE_APP_ID`.
+- *Payment-failed wording only for a payment that failed.* On the website and the phone
+  the "Apple could not take your last payment" screen is shown only when the Apple row is
+  `grace`. Any other Apple row on a closed account (a stale copy Apple could not be asked
+  about) gets the ordinary paywall, and website checkout asks Apple first and then sells
+  only if the subscription is neither live nor in a payment retry. The phone shows
+  Restore purchases in every closed state.
+- *Lock order.* A sync locks the accounts that could own a subscription before the
+  subscription's row, the order account deletion uses, so the two cannot deadlock.
+- *The overdue sweep asks about the most recently lapsed first*, so a lost renewal is
+  repaired before long-running payment retries are looked at again.
+- *A buy cannot hang.* On the phone a purchase with no word from Apple is given up after
+  five minutes with a sentence pointing to Restore purchases, the purchase is also read
+  from the library's direct answer when it gives one, and an error event that names
+  another product does not fail the buy in progress.
+
+**`expo-iap` 6.7.2 against the plan's table (installed typings, 6 December 2026).** Every
+name the plan lists exists and type-checks as used: `initConnection`, `fetchProducts`
+(`displayPrice`, `introductoryPricePaymentModeIOS` with the value `free-trial`,
+`introductoryPriceNumberOfPeriodsIOS` as a string, `introductoryPriceSubscriptionPeriodIOS`,
+`subscriptionGroupIdIOS`), `isEligibleForIntroOfferIOS(groupId)`, `requestPurchase({ request:
+{ apple: { sku, appAccountToken } }, type: 'subs' })`, `purchase.purchaseToken` (documented
+in the typings as the iOS JWS), `getAvailablePurchases({ onlyIncludeActiveItemsIOS })`,
+`restorePurchases`, `finishTransaction({ purchase, isConsumable })`,
+`purchaseUpdatedListener`, `purchaseErrorListener`, `getStorefront`,
+`showManageSubscriptionsIOS`, `beginRefundRequestIOS(sku)`. Differences and additions: the
+product id is `id` and the transaction id is `purchase.id`; a deferred purchase (Ask to
+Buy) is the error code `deferred-payment` or a purchase whose `purchaseState` is
+`pending`, and both are read as "pending"; a cancelled sheet is `user-cancelled`. The
+install added one package and neither of the optional Amazon peer packages. Expo SDK
+58's minimum iOS version is already 16.4, so `expo-build-properties` was not changed.
+The library also ships its own verification service client (`kitApi`, `verifyPurchase`,
+IAPKit); none of it is imported.
+
+**Not verified, because only a device or Apple can show it.** That `expo-iap` 6.7.2 builds
+on EAS for SDK 58 and that products load; that `purchaseToken` really is the signed
+transaction on a phone; how Ask to Buy surfaces; that `getStorefront()` returns `USA`;
+that a real Apple signature passes `verifyAppleJws` (chain order, marker extensions, the
+64-byte signature); Apple's manage and refund sheets; how soon notices arrive. The test
+list is in `docs/launch-checklist.md`; its first item (a test notice from Apple) needs
+no phone and proves the keys, the address and the signature check together.
+
+**Not handled in stage 3, on purpose.** Android in-app billing; promotional offers, offer
+codes, win-back offers and price-increase consent; upgrade and downgrade screens
+(switching plan in Apple's own sheet works and is copied); rewriting the owner token at
+Apple; online certificate revocation checks; a refund button and `CONSUMPTION_REQUEST`
+answers; storefronts other than the United States; the Apple price on the website or in
+emails; automatic handling of two subscriptions on one account.
+
 **2026-11-25 — Gym hidden for now.** The owner wants the first release to be a
 run coach, with gym logging built back up later. The website no longer shows the
 gym log, gym stops on routes and runs, workout posts or the `workouts` challenge

@@ -2,25 +2,20 @@ import React, { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Text } from 'react-native';
 import { useSession } from '../src/auth/session';
-import { Action, ErrorNotice, Field, Heading, Notice, SectionHeading } from '../src/components/Ui';
-import { deleteAccount } from '../src/run/api';
-import { deviceCache, runCheckpoint, runStore } from '../src/run/device/run-files';
-import { removeOwnerRuns } from '../src/run/queue';
-import { heartRateMonitor, setRunAuth } from '../src/run/runtime';
+import { DeleteAccount } from '../src/account/DeleteAccount';
+import { SubscriptionPanel } from '../src/billing/ui/SubscriptionPanel';
+import { Action, ErrorNotice, Heading, Notice, SectionHeading } from '../src/components/Ui';
+import { heartRateMonitor } from '../src/run/runtime';
 import { Brand, Gated, Note, Panel, Screen, styles } from '../src/run/ui/Screen';
-import { useRun, useRunAccount, useWaitingRuns } from '../src/run/use-run';
+import { useRun, useWaitingRuns } from '../src/run/use-run';
 
 function Settings() {
   const router = useRouter();
-  const { accessToken, forgetSession } = useSession();
-  const account = useRunAccount();
+  const { forgetSession } = useSession();
   const run = useRun();
   const waiting = useWaitingRuns();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
   const unsent = waiting.pending + waiting.needsAttention;
 
   async function signOut() {
@@ -34,32 +29,6 @@ function Settings() {
       setError(cause instanceof Error ? cause.message : String(cause));
       setBusy(false);
     }
-  }
-
-  async function removeAccount() {
-    if (!accessToken || !account.ownerId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      // The server goes first: if it refuses (wrong password, no connection) nothing here is touched.
-      await deleteAccount(accessToken, password);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setBusy(false);
-      return;
-    }
-    try {
-      await removeOwnerRuns(runStore, account.ownerId);
-      await runCheckpoint.clear(account.ownerId);
-      await deviceCache.remove(`account-${account.ownerId}`);
-      await deviceCache.remove(`routes-${account.ownerId}`);
-      await heartRateMonitor.disconnect();
-    } catch {
-      // The account is gone; anything left on the phone belongs to no one and is never uploaded.
-    }
-    setRunAuth(null);
-    await forgetSession().catch(() => {});
-    router.replace('/');
   }
 
   return <Screen>
@@ -81,6 +50,9 @@ function Settings() {
       <Action label="Friends" icon="users" onPress={() => router.push('/friends')} secondary />
     </Panel>
 
+    {/* Shown only to someone who has a subscription. */}
+    <SubscriptionPanel />
+
     <Panel>
       <Heading>Sign out</Heading>
       {unsent > 0 && <Text style={styles.body}>
@@ -97,16 +69,8 @@ function Settings() {
 
     <Panel>
       <Heading>Delete account</Heading>
-      <Text style={styles.body}>Permanently deletes your VantraRun account and every run, route, zone and post it owns, on the server and on this phone. This cannot be undone.</Text>
-      {!deleting
-        ? <Action label="Delete my account…" onPress={() => { setDeleting(true); setError(null); }} disabled={Boolean(run)} variant="danger" />
-        : <>
-          <Field label="Your password" value={password} onChangeText={setPassword} secure />
-          <Field label='Type "DELETE" to confirm' value={confirm} onChangeText={setConfirm} />
-          <Action label="Delete my account permanently" onPress={() => { void removeAccount(); }} busy={busy} variant="danger"
-            disabled={Boolean(run) || !password || confirm.trim().toUpperCase() !== 'DELETE'} />
-          <Action label="Cancel" onPress={() => { setDeleting(false); setPassword(''); setConfirm(''); }} secondary />
-        </>}
+      {/* The password, the word DELETE and the clean-up of this phone: src/account/DeleteAccount.tsx. */}
+      <DeleteAccount />
     </Panel>
 
     <Panel>

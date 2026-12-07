@@ -28,7 +28,7 @@ const SECTIONS = [
     title: 'Subscription and free trial',
     body: [
       'VantraRun costs $4.99 a month or $49.99 a year when bought on the website, plus sales tax where it applies. The tax is shown on the checkout page before you pay.',
-      'A new subscription starts with 7 days free, once per person. A payment card is needed to start the trial.',
+      'A new subscription starts with 7 days free, once per person. A payment card is needed to start the trial, or your Apple account in the iPhone app.',
       'If you do not cancel before the trial ends, the plan you chose is charged on the day it ends.',
       'We email you two days before the trial ends.',
       'Website purchases are sold through Link, a Stripe service, which is the seller of record: it takes the payment, collects any sales tax, sends your receipt, and its name may appear on your card statement. We never receive or store your card number.',
@@ -60,6 +60,8 @@ const SECTIONS = [
     title: 'Purchases made in the iPhone app',
     body: [
       'Subscriptions bought in the iPhone app are billed by Apple, at the price shown there. Apple handles cancellations and refunds for those purchases through your Apple account; we cannot grant or refuse them.',
+      'A free trial in the iPhone app is offered once per Apple account, as Apple decides.',
+      'A subscription bought in the iPhone app is linked to the VantraRun account that was signed in when it was bought.',
     ],
   },
   {
