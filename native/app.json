@@ -110,6 +110,7 @@
         }
       ],
       "expo-notifications",
+      "expo-iap",
       [
         "expo-splash-screen",
         {

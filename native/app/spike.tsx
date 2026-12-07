@@ -3,6 +3,7 @@ import { Redirect, useRouter } from 'expo-router';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSession } from '../src/auth/session';
 import { useAccessGate } from '../src/access/access-gate';
+import { appStore } from '../src/billing/expo-iap-store';
 import { Action, ErrorNotice, SectionHeading } from '../src/components/Ui';
 import { sendSyntheticWorkout, type IngestResult } from '../src/ingestion/ingest-api';
 import { SPIKE_EXTERNAL_ID } from '../src/ingestion/spike-workout';
@@ -68,6 +69,23 @@ export default function IngestSpike() {
     }
   }
 
+  // Development builds only: Apple's refund sheet, to test that a refund ends access. In the
+  // sandbox no money moves. The button is not in a TestFlight or App Store build.
+  async function refundSandbox() {
+    setBusy(true);
+    setError(null);
+    try {
+      const store = appStore();
+      const [owned] = await store.current();
+      if (!owned) throw new Error('This Apple account has no VantraRun subscription to refund.');
+      await store.requestRefund?.(owned.productId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <ScrollView style={styles.root} contentContainerStyle={styles.content}>
     <Text style={styles.brand}>FITPRO / NATIVE</Text>
     {accessStatus === 'error' ? <>
@@ -102,6 +120,7 @@ export default function IngestSpike() {
     </View>}
     </>}
     {accessStatus === 'allowed' && <Action label="View activities · Fake / Apple Health" onPress={() => router.push('/activities')} secondary />}
+    {__DEV__ && <Action label="Request a refund (sandbox)" secondary onPress={() => { void refundSandbox(); }} busy={busy} />}
     <Action label="Withdraw local health import consent" secondary onPress={withdraw} busy={busy} />
     <Text style={styles.note}>Withdrawn consent blocks the native ingestion screen. It does not delete existing FitPro activity records.</Text>
     <Action label="Forget stored session on this device" secondary onPress={forgetDevice} busy={busy} />

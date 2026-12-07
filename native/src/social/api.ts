@@ -8,6 +8,7 @@
  * A post's photo or video goes to the server's own upload route (uploadMedia) and nowhere
  * else, and only when the composer calls it: after the runner taps Post.
  */
+import { noteReply } from '../access/no-access';
 import { API_URL, APP_AUTH_URL, FUNCTIONS_URL, UPLOADS_URL } from '../config';
 import { ApiError, entityUrl, items, num, record, request, str, toPath } from '../run/api';
 import { visibleChallenges, type Board, type BoardRow, type Challenge, type ChallengeRecord } from './challenges';
@@ -178,6 +179,7 @@ export async function uploadMedia(token: string, file: { uri: string; mimeType: 
   } catch {
     data = null;
   }
+  noteReply(reply.status, data);
   if (reply.status < 200 || reply.status >= 300) {
     const error = record(data).error;
     throw new ApiError(typeof error === 'string' && error ? error : reply.status === 413 ? 'That upload is too large.' : `Request failed (${reply.status}).`, reply.status, data);

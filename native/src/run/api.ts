@@ -3,6 +3,7 @@
  * Profile, zones and routes use the same entity routes the website uses. Runs are read
  * (never written) with one entity query, shared by listServerRuns and listRunsToShare.
  */
+import { noteReply } from '../access/no-access';
 import { API_URL, APP_AUTH_URL, ENTITIES_URL, FUNCTIONS_URL, INGEST_URL } from '../config';
 import type { Maneuver } from './directions';
 import { validLatLng, type LatLng } from './geo';
@@ -75,6 +76,9 @@ async function call(method: string, url: string, opts: { token?: string; body?: 
   } catch {
     data = text;
   }
+  // "This account has no access" (a subscription that ended, a pass taken back): the access
+  // gate hears of it and asks the server for the account's status again.
+  noteReply(response.status, data);
   return { status: response.status, data };
 }
 
@@ -104,13 +108,16 @@ export const str = (value: unknown): string | null => (typeof value === 'string'
 
 // ---- account -------------------------------------------------------------
 
-export async function register(input: { email: string; password: string; fullName: string; inviteCode: string }): Promise<void> {
+/** Creates the account. The invite code is sent only when one was typed: a server that
+ * sells subscriptions needs none, and one that does not refuses the sign-up without it. */
+export async function register(input: { email: string; password: string; fullName: string; inviteCode?: string }): Promise<void> {
+  const inviteCode = (input.inviteCode ?? '').trim().toUpperCase();
   await request('POST', `${APP_AUTH_URL}/register`, {
     body: {
       email: input.email.trim(),
       password: input.password,
       ...(input.fullName.trim() ? { full_name: input.fullName.trim() } : {}),
-      invite_code: input.inviteCode.trim().toUpperCase(),
+      ...(inviteCode ? { invite_code: inviteCode } : {}),
     },
   });
 }
@@ -135,9 +142,12 @@ export async function fetchMe(token: string): Promise<{ id: string; email: strin
   return { id: data.id, email: typeof data.email === 'string' ? data.email : '' };
 }
 
-/** Permanently deletes the account and, on the server, every record it owns. */
-export async function deleteAccount(token: string, password: string): Promise<void> {
-  await request('DELETE', `${APP_AUTH_URL}/me`, { token, body: { password } });
+/** Permanently deletes the account and, on the server, every record it owns.
+ * `appleSubscription`: a subscription bought in the app was still running. Deleting the
+ * account does not cancel it (only the person can, with Apple), so the screens say so. */
+export async function deleteAccount(token: string, password: string): Promise<{ appleSubscription: boolean }> {
+  const data = record(await request('DELETE', `${APP_AUTH_URL}/me`, { token, body: { password } }));
+  return { appleSubscription: data.apple_subscription === true };
 }
 
 // ---- profile and zones ---------------------------------------------------

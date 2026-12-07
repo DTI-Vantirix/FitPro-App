@@ -205,4 +205,72 @@ await test('saving a run goes to ingestActivity and nowhere else', async () => {
   assert.equal((await api.sendRun('tok', payload)).kind, 'retry');
   assert.ok(!calls.some((c) => /entities\/Run/.test(c.url)));
 });
+await test('register leaves invite_code out when none was typed, and sends it upper-cased when one was', async () => {
+  reset(() => ({ status: 200, data: { ok: true } }));
+  for (const inviteCode of ['', '   ', undefined]) {
+    await api.register({ email: 'new@runner.test', password: 'longenough', fullName: 'Ada', ...(inviteCode === undefined ? {} : { inviteCode }) });
+    assert.deepEqual(last().body, { email: 'new@runner.test', password: 'longenough', full_name: 'Ada' });
+    assert.ok(!('invite_code' in last().body), 'a server that sells subscriptions needs no code, and none is made up');
+  }
+  await api.register({ email: 'new@runner.test', password: 'longenough', fullName: '', inviteCode: ' fp-ab12-cd34 ' });
+  assert.deepEqual(last().body, { email: 'new@runner.test', password: 'longenough', invite_code: 'FP-AB12-CD34' });
+});
+await test('getAuthOptions reads subscriptions and treats a failure as false', async () => {
+  const billing = load('src/billing/api.ts', {}, { fetch, AbortController, setTimeout, clearTimeout });
+  reset(() => ({ status: 200, data: { name: 'VantraRun', auth_config: { mfa_policy: 'off', providers: [] }, subscriptions: true } }));
+  assert.deepEqual(await billing.getAuthOptions(), { subscriptions: true });
+  assert.deepEqual([last().method, last().url, last().headers.Authorization], ['GET', `${BASE}/api/auth/options`, undefined]);
+  reset(() => ({ status: 200, data: { name: 'VantraRun', subscriptions: false } }));
+  assert.deepEqual(await billing.getAuthOptions(), { subscriptions: false });
+  // an older server, a server error, no connection, a strange answer: sign-up asks for a code, as before
+  for (const reply of [{ status: 200, data: { name: 'VantraRun' } }, { status: 500, data: { error: 'boom' } }, 'offline', { status: 200, data: '<html>' }, { status: 200, data: { subscriptions: 'yes' } }]) {
+    reset(() => reply);
+    assert.deepEqual(await billing.getAuthOptions(), { subscriptions: false });
+  }
+});
+await test('the subscription status is read field by field, and an older server means the app may not sell', async () => {
+  const billing = load('src/billing/api.ts', {}, { fetch, AbortController, setTimeout, clearTimeout });
+  const full = {
+    selling: true, trial_available: false, customer: true, duplicate: true, paid: 'apple',
+    subscription: { plan: 'monthly', status: 'trial', expires_at: '2026-12-11T10:00:00.000Z', cancel_at_period_end: false },
+    apple: { selling: true, products: { monthly: 'p.monthly', annual: 'p.annual' }, group: 'VantraRun', app_account_token: 'user-uuid',
+      subscription: { plan: 'annual', status: 'active', expires_at: '2027-12-04T10:00:00.000Z', cancel_at_period_end: true, environment: 'Sandbox' } },
+    web: { selling: true, plans: { monthly: { price: 'W1', per: 'month' }, annual: { price: 'W2', per: 'year' } }, plus_tax: true },
+  };
+  reset(() => ({ status: 200, data: full }));
+  assert.deepEqual(await billing.getSubscriptionStatus('tok'), {
+    trialAvailable: false, duplicate: true, paid: 'apple',
+    subscription: { plan: 'monthly', status: 'trial', expiresAt: '2026-12-11T10:00:00.000Z', cancelAtPeriodEnd: false },
+    apple: { selling: true, products: { monthly: 'p.monthly', annual: 'p.annual' }, appAccountToken: 'user-uuid',
+      subscription: { plan: 'annual', status: 'active', expiresAt: '2027-12-04T10:00:00.000Z', cancelAtPeriodEnd: true, environment: 'Sandbox' } },
+    web: { selling: true, plans: { monthly: { price: 'W1', per: 'month' }, annual: { price: 'W2', per: 'year' } } },
+  });
+  assert.deepEqual([last().url, last().body, last().headers.Authorization], [`${BASE}/api/functions/subscription`, { action: 'status' }, 'Bearer tok']);
+  // a server from before stage 3: no apple block, no web block
+  reset(() => ({ status: 200, data: { selling: true, trial_available: true, customer: false, subscription: null, duplicate: false } }));
+  assert.deepEqual(await billing.getSubscriptionStatus('tok'), {
+    trialAvailable: true, duplicate: false, paid: null, subscription: null,
+    apple: { selling: false, products: null, appAccountToken: null, subscription: null },
+    web: { selling: false, plans: null },
+  });
+
+  // handing over a purchase
+  reset(() => ({ status: 200, data: { ...full, allowed: true, results: [{ original_transaction_id: '2000001', outcome: 'claimed' }, { original_transaction_id: null, outcome: 'something new' }] } }));
+  const claimed = await billing.claimApplePurchases('tok', ['a.b.c', 'd.e.f']);
+  assert.deepEqual(last().body, { action: 'apple_claim', transactions: ['a.b.c', 'd.e.f'] });
+  assert.equal(claimed.allowed, true);
+  assert.deepEqual(claimed.results, [{ originalTransactionId: '2000001', outcome: 'claimed' }, { originalTransactionId: null, outcome: 'invalid' }]);
+  assert.equal(claimed.paid, 'apple');
+  reset(() => ({ status: 502, data: { error: 'We could not reach the payment provider. Try again in a moment.' } }));
+  await assert.rejects(billing.claimApplePurchases('tok', ['a.b.c']), (e) => e.status === 502 && /payment provider/.test(e.message));
+  reset(() => ({ status: 200, data: { allowed: 'yes' } }));
+  await assert.rejects(billing.claimApplePurchases('tok', ['a.b.c']), /not understood/);
+
+  // the website's payment pages: an https address from the server, nothing else
+  reset(() => ({ status: 200, data: { url: 'https://billing.stripe.test/p/session/1' } }));
+  assert.equal(await billing.getPortalUrl('tok'), 'https://billing.stripe.test/p/session/1');
+  assert.deepEqual(last().body, { action: 'portal' });
+  reset(() => ({ status: 200, data: { url: 'javascript:alert(1)' } }));
+  await assert.rejects(billing.getPortalUrl('tok'), /payment page/);
+});
 done('run API client');

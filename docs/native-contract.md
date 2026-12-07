@@ -59,7 +59,9 @@ That is the behaviour while the server's `SUBSCRIPTIONS` setting is off, which i
 today. `GET /api/auth/options` reports the setting as `"subscriptions": true|false`. When
 it is on, `invite_code` is optional: left out (or empty), the account is created and
 verified as usual but has no access until it subscribes or redeems a code. A code that
-is given is checked and claimed exactly as above.
+is given is checked and claimed exactly as above. The app asks `GET /api/auth/options`
+once on its sign-in and sign-up screens and sends `invite_code` only when one was typed;
+if the options cannot be read it behaves as when the setting is off.
 
 Store the token in `expo-secure-store` and send it on every request. Tokens last 30 days
 by default. Any `401` means the token is no longer valid (expired, password changed,
@@ -79,30 +81,141 @@ token and returns the user.
     "plan": "monthly"|"annual"|null,
     "expires_at": "<ISO>"|null,      // end of the paid period; null for free passes
     "cancel_at_period_end": true|false,
-    "subscriptions": true|false      // the server's SUBSCRIPTIONS setting
+    "subscriptions": true|false,     // the server's SUBSCRIPTIONS setting
+    "renews": true|false,            // the subscription reported is running and set to renew
+    "free_pass": true|false          // the account also holds a live invite code or free pass
   }
   ```
 
   `allowed` and `admin` are unchanged and are all the app reads today. The other
   fields were added on 2026-11-27 for the subscription screens; with no access every
   one of them is `null` (`cancel_at_period_end` is `false`). Ignore fields you do not know.
+
+  Since subscriptions stage 2 the server may ask Stripe before answering: when the
+  account has a website subscription on record and is about to be told `"allowed": false`,
+  it checks with Stripe first (at most once in five minutes per account), so a renewal
+  whose notice was lost is repaired by this call. The answer has the same shape and can
+  take a little longer (a few hundred milliseconds; up to 10 seconds if Stripe is slow, and
+  then the stored answer is returned). `reason` can now be `"trial"` or `"subscription"`
+  with `source` `"stripe"` for someone who subscribed on the website. Nothing was removed.
+
+  Since subscriptions stage 3 the same holds for Apple: when the account has a
+  subscription bought in the iPhone app on record (one that was not refunded) and is
+  about to be told `"allowed": false`, the server asks Apple first, within the same
+  once-in-five-minutes limit. `source` can now be `"apple"`. The shape is unchanged.
+  The app reads `reason`, `source`, `plan`, `expires_at`, `cancel_at_period_end` and
+  `subscriptions` when they are present; a value it does not know is read as `null`.
 - Redeem with `{ "action": "redeem", "code": "FP-XXXX-XXXX" }` -> `{ "allowed": true }` or
   `{ "allowed": false, "error": "..." }` (still HTTP 200). Unchanged.
 
 An account without access (no subscription, no invite code, no free pass; admins always
 have access) can still sign in and out, read and update `/api/auth/me`, change or reset
-its password, delete itself, report a crash, and call `inviteAccess`. **Every other
+its password, delete itself, report a crash, and call `inviteAccess` and `subscription`
+(see "Subscriptions" below). **Every other
 call** (all of `/api/entities/*`, `POST /api/uploads`, and every other function,
 `ingestActivity` included) answers
-`403 { "error": "Enter an invite code to use VantraRun." }` while the server's
-`SUBSCRIPTIONS` setting is off (today), and
-`403 { "error": "Subscribe or enter an invite code to use VantraRun." }` when it is on. Before
-2026-11-27 only `ingestActivity` refused, with a different message.
+`403 { "error": "Enter an invite code to use VantraRun.", "code": "no_access" }` while the
+server's `SUBSCRIPTIONS` setting is off (today), and
+`403 { "error": "Subscribe or enter an invite code to use VantraRun.", "code": "no_access" }`
+when it is on. Before 2026-11-27 only `ingestActivity` refused, with a different message.
+
+`"code": "no_access"` was added in subscriptions stage 2. It marks this refusal and no
+other 403 (an unverified email and "Admins only" do not carry it), so a screen can react
+by showing the way in rather than an error. The status and the message are unchanged;
+builds that sort replies by status alone need no change.
 - Consent: the user object's `consent_version` / `consent_accepted_at`. Record acceptance
   with `PUT /api/auth/me { "consent_version": "...", "consent_accepted_at": "<ISO>" }`.
 
 Fail closed: if either check can't be completed (network error, 5xx), treat the user as
 not allowed.
+
+The app asks for the access status again, without showing "checking", when a reply is
+the `no_access` refusal above, and when it comes to the foreground (always when it has
+no access; at most once a minute when it has). With no signal, a sign-in that passed the
+check on this phone may still start a run for a time worked out from the last allowed
+answer it saw:
+
+| The last answer said | Offline use lasts |
+| --- | --- |
+| `free_pass: true`, or `expires_at: null` (an invite code, a free pass, an admin) | no limit |
+| `renews: true` (a trial or paid period, not cancelled, no payment being retried) | 30 days past `expires_at` |
+| anything else with an `expires_at` (cancelled, a payment being retried, or a server that sends no `renews`) | 3 days past `expires_at` |
+
+`renews` and `free_pass` were added on 2026-12-06 for this; both are `false` without
+access and for an admin. `renews` is `true` only when the row the answer reports is a
+subscription whose status is `trial` or `active` and `cancel_at_period_end` is `false`.
+`free_pass` is `true` when the account holds a live `invite` or `admin` entitlement,
+whether or not a subscription is the one reported. Runs recorded offline
+stay on the phone and are sent when access is back; the server checks again on every upload.
+
+### Subscriptions
+
+`POST /api/functions/subscription`, open to a signed-in account without access. Added
+in stage 2 for the website; the phone uses it from stage 3. Nothing was removed.
+
+- `{ "action": "status" }` (or no action) ->
+
+  ```
+  {
+    "selling": true|false,             // the website sells (SUBSCRIPTIONS on and Stripe set up)
+    "trial_available": true|false,     // the account has not had its one free trial
+    "customer": true|false,
+    "subscription": { "plan", "status", "expires_at", "cancel_at_period_end" } | null,   // the website (Stripe) one
+    "duplicate": true|false,           // two live subscriptions, from either store
+    "paid": "stripe"|"apple"|null,     // the store the live subscription is in
+    "apple": {
+      "selling": true|false,           // the app may offer Apple's purchase (SUBSCRIPTIONS on and Apple set up)
+      "products": { "monthly": "com.vantrarun.app.monthly", "annual": "com.vantrarun.app.annual" },
+      "group": "VantraRun",
+      "app_account_token": "<the account's id, a UUID>",
+      "subscription": { "plan", "status", "expires_at", "cancel_at_period_end", "environment": "Production"|"Sandbox" } | null
+    },
+    "web": {
+      "selling": true|false,
+      "plans": { "monthly": { "price": "$4.99", "per": "month" }, "annual": { "price": "$49.99", "per": "year" } },
+      "plus_tax": true
+    }
+  }
+  ```
+
+  `status` is `trial`, `active` or `grace` (a payment is being retried); a subscription
+  that has ended or was refunded is `null`. `paid`, `apple` and `web` were added in stage
+  3; a reply without `apple` (an older server) means the app may not sell. The app shows
+  Apple's own price for its plans and the `web.plans` prices beside "Subscribe on the
+  website": it holds no price of its own. Reading the status never calls Stripe or Apple.
+
+- `{ "action": "apple_claim", "transactions": ["<signed transaction>", ...] }` (1 to 10,
+  each at most 32 KB): the app hands over what Apple signed, for a purchase just made and
+  for "Restore purchases" alike. With every purchase the app passes `app_account_token` to
+  Apple as the `appAccountToken`. The answer is the status above plus
+
+  ```
+  { "allowed": true|false,
+    "results": [{ "original_transaction_id": "<digits>"|null,
+                  "outcome": "claimed"|"yours"|"other_account"|"sandbox_refused"|"invalid" }] }
+  ```
+
+  one result per transaction, in the order sent. `claimed`: it now opens this account.
+  `yours`: it already did. `other_account`: the subscription belongs to another VantraRun
+  account. `sandbox_refused`: a test purchase, and this account may not use those on this
+  server. `invalid`: anything else (not Apple's, not ours, a family-shared copy), with no
+  reason given. Errors: `400 "Send between one and ten transactions."`,
+  `429` after 20 calls in 15 minutes, `503 "Subscriptions are not available right now."`
+  when the server has no Apple keys, and
+  `502 "We could not reach the payment provider. Try again in a moment."` when Apple
+  cannot be asked, and
+  `503 "Apple has not confirmed this purchase yet. Try again in a moment."` when Apple's
+  own servers do not know a purchase made less than a day ago (they can lag by a moment;
+  after a day the transaction is answered `invalid`). **The app finishes a transaction with Apple only after it has a result
+  for it**; on a network error or any error status it finishes nothing and sends the
+  transaction again later (Apple hands it back the next time the app opens).
+
+- `{ "action": "portal" }` -> `{ "url": "https://..." }`: Stripe's pages for a subscription
+  bought on the website, opened in the system browser. `404` when the account has none.
+  The app does not call `checkout`, `refresh` or `resume`: buying on the website happens
+  in the browser, and the app looks at the access status again when it comes back.
+
+`POST /api/apple/notifications` is for Apple, not for the app.
 
 ### Other routes the app uses
 
@@ -113,7 +226,7 @@ routes the website uses; nothing here is new on the server. All need the bearer 
 | ---- | ----- |
 | The signed-in user | `GET /api/auth/me` -> `{ id, email, ... }` |
 | Resend the sign-up code | `POST /api/auth/resend-otp { email }` |
-| Delete the account | `DELETE /api/auth/me { password }` -> `{ ok: true, deleted: true }`; `401` when the password is wrong. Removes the user and every record they own |
+| Delete the account | `DELETE /api/auth/me { password }` -> `{ ok: true, deleted: true, apple_subscription: true\|false }`; `401` when the password is wrong. Removes the user and every record they own. `apple_subscription` (added in subscriptions stage 3) is `true` when a subscription bought in the iPhone app was still running: deleting the account does not cancel it, only the person can, with Apple, and the app says so before the password is asked for and once on the sign-in screen afterwards. A subscription bought on the website is cancelled by the server before the account goes |
 | Profile | `POST /api/entities/Profile/query`, then `POST /api/entities/Profile` or `PUT /api/entities/Profile/:id`. Typed in, the app sends `{ hr_max }` or `{ hr_max, threshold_sec }`. Estimated from age, sex, height and weight it sends what the website's profile form sends: `{ age, sex, height_in, weight_lb, hr_max, vo2max, auto_threshold_sec }`, plus `threshold_sec` (the runner's own pace, else the estimate) when that pace changes. `sex` is `male` or `female`. The estimate is the website's `estimateZones`, ported to `native/src/run/zones.ts` and tested against its numbers. Unlike the website, the app rebuilds the five zones only when there are none or the threshold pace changed |
 | Pace zones | `POST /api/entities/PaceZone/query`; first-time setup writes the five zones with `PUT` or `POST /api/entities/PaceZone/bulk` (and `DELETE /api/entities/PaceZone/:id` to clear a non-standard set), exactly as the website's onboarding does. The Pace zones screen rebuilds them the same way, and changes one zone's name and pace range with `PUT /api/entities/PaceZone/:id { name, fast_sec, slow_sec }` (the website's zone editor; nothing else about the zone is sent). It adds a zone of the runner's own with `POST /api/entities/PaceZone { name, fast_sec, slow_sec, color, sort_order }` (the record the website's editor creates: no `zone_number` and no heart-rate band, `color` one of the five ramp colours, `sort_order` the number of zones plus one) and deletes any zone with `DELETE /api/entities/PaceZone/:id` after a confirmation. A rebuild removes zones that were added, on the website too. The app also reads `intensity`, `purpose` and `feel` to show them |
 | Saved routes | `POST /api/entities/Route/query` to list them. The route builder saves one with `POST /api/entities/Route { name, distance_mi, points: [{ lat, lng, offroad? }], path: [{ lat, lng }], target_zone_id, target_zone_name }` (`distance_mi` to 2 decimals; `path` is the snapped line, or the points when there is none; no zone is `""`), and the Routes tab removes one with `DELETE /api/entities/Route/:id`. Same records and fields as the website's builder |

@@ -1,4 +1,5 @@
-import { decideAccess, grantFree } from '../access.js';
+import { GRACE_DAYS, decideAccess, grantFree } from '../access.js';
+import { AppleError } from '../billing/apple/client.js';
 import { HttpError } from '../lib/http.js';
 import { isUuid } from '../lib/serialize.js';
 
@@ -9,6 +10,8 @@ const MAX_PEOPLE = 200;
 const FREE_SOURCES = ['invite', 'admin'];
 
 const iso = (value) => (value ? new Date(value).toISOString() : null);
+
+const PAID_SOURCES = ['stripe', 'apple'];
 
 const publicEntitlement = (row) => ({
   id: row.id,
@@ -21,10 +24,22 @@ const publicEntitlement = (row) => ({
   created_date: iso(row.created_date),
 });
 
+// What the list shows on top of that: whether a subscription is set to end, who took a
+// free pass away and when, and for a paid row the id to look up at the payment provider.
+const listedEntitlement = (row) => ({
+  ...publicEntitlement(row),
+  cancel_at_period_end: Boolean(row.cancel_at_period_end),
+  revoked_by: row.revoked_by ?? null,
+  revoked_at: iso(row.revoked_at),
+  ...(PAID_SOURCES.includes(row.source) ? { external_id: row.external_id ?? null } : {}),
+  // An Apple row says whether it is a real purchase or a sandbox (test) one.
+  ...(row.source === 'apple' ? { environment: row.environment ?? null } : {}),
+});
+
 // Turns what the admin typed into a pattern that matches it literally, anywhere in the email.
 const containing = (text) => `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 
-export default async function adminAccess({ db, user, body }) {
+export default async function adminAccess({ db, user, body, config, apple }) {
   if (user.role !== 'admin') throw new HttpError(403, 'Admins only');
   const action = body?.action || 'list';
 
@@ -56,10 +71,43 @@ export default async function adminAccess({ db, user, body }) {
         full_name: person.full_name ?? null,
         role: person.role,
         ...access,
-        entitlements: own.map(publicEntitlement),
+        entitlements: own.map(listedEntitlement),
       };
     });
-    return { people };
+    // When Apple's last test notice arrived (see apple_check below): it shows that the keys,
+    // the notification address and the signature check all work, with no phone involved.
+    // Per environment: a production notice is also checked against APPLE_APP_ID, so a
+    // sandbox notice arriving proves less than a production one.
+    const tests = await db.query(`select environment, max(received_at) as at from apple_notifications where type = 'TEST' group by environment`, []);
+    const lastIn = (environment) => iso(tests.find((row) => row.environment === environment)?.at);
+    const lastTest = { at: tests.reduce((latest, row) => (!latest || row.at > latest ? row.at : latest), null) };
+    return {
+      people,
+      // How long a paid period still counts after it ends: the screen works out "access until" from it.
+      grace_days: GRACE_DAYS,
+      apple: {
+        ready: Boolean(config?.apple?.ready),
+        last_test_notice_at: iso(lastTest.at),
+        last_test_notice: { Sandbox: lastIn('Sandbox'), Production: lastIn('Production') },
+      },
+    };
+  }
+
+  if (action === 'apple_check') {
+    // Asks Apple to post a TEST notice to the address set in App Store Connect. The list
+    // then shows when it arrived.
+    if (!config?.apple?.ready) throw new HttpError(503, 'The Apple in-app purchase keys are not set on this server.');
+    const environment = body?.environment === undefined ? 'Sandbox' : body.environment;
+    if (environment !== 'Sandbox' && environment !== 'Production') throw new HttpError(400, 'environment must be Sandbox or Production.');
+    try {
+      const { token } = await apple.requestTestNotification(environment);
+      return { ok: true, token: token ?? null };
+    } catch (error) {
+      if (!(error instanceof AppleError)) throw error;
+      // Apple's code only: it says which setting is wrong (401: the key, the issuer or the
+      // bundle id), and nothing of the request is repeated.
+      throw new HttpError(502, `Apple did not accept the request: ${error.code || error.status || 'no answer'}.`);
+    }
   }
 
   if (action === 'grant') {
@@ -81,7 +129,14 @@ export default async function adminAccess({ db, user, body }) {
     if (!FREE_SOURCES.includes(row.source)) {
       throw new HttpError(400, 'Paid subscriptions are cancelled with the payment provider.');
     }
-    await db.query(`update entitlements set status = 'revoked', updated_date = now() where id = $1 returning id`, [id]);
+    // Who took it away, and when. Removing it a second time keeps the first record.
+    await db.query(
+      `update entitlements
+          set status = 'revoked', revoked_by = $2, revoked_at = now(), updated_date = now()
+        where id = $1 and status <> 'revoked'
+        returning id`,
+      [id, user.email]
+    );
     return { ok: true };
   }
 

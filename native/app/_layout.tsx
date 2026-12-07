@@ -7,6 +7,7 @@ import Feather from '@expo/vector-icons/Feather';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SessionProvider } from '../src/auth/session';
 import { AccessGateProvider } from '../src/access/access-gate';
+import { BillingProvider } from '../src/billing/use-billing';
 import { RunAccountProvider } from '../src/run/use-run';
 import { colors } from '../src/theme';
 import { fontAssets, fonts } from '../src/typography';
@@ -24,6 +25,7 @@ export default function RootLayout() {
   return (
     <SessionProvider>
       <AccessGateProvider>
+        <BillingProvider>
         <RunAccountProvider>
         <StatusBar style="light" />
         <Stack screenOptions={{
@@ -63,6 +65,7 @@ export default function RootLayout() {
         <Stack.Screen name="spike" options={{ title: 'Connection test', headerShown: true }} />
         </Stack>
         </RunAccountProvider>
+        </BillingProvider>
       </AccessGateProvider>
     </SessionProvider>
   );

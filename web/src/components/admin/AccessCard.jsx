@@ -13,20 +13,67 @@ function reasonLabel(person) {
   if (person.reason === 'admin') return 'Admin';
   if (person.reason === 'invite') return 'Invite code';
   if (person.reason === 'granted') return 'Granted by you';
-  if (person.reason === 'trial') return 'Trial';
+  // Bought in the iPhone app (Apple) rather than on the website.
+  const where = person.source === 'apple' ? ', iPhone app' : '';
+  if (person.reason === 'trial') {
+    const plan = PLAN_NAMES[person.plan];
+    return `${plan ? `Trial (${plan})` : 'Trial'}${where}`;
+  }
   if (person.reason === 'subscription') {
     const plan = PLAN_NAMES[person.plan];
-    return plan ? `Subscribed (${plan})` : 'Subscribed';
+    return `${plan ? `Subscribed (${plan})` : 'Subscribed'}${where}`;
   }
   return 'Has access';
 }
 
+const PAID_SOURCES = ['stripe', 'apple'];
+const isPaid = (entitlement) => PAID_SOURCES.includes(entitlement.source);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const endOf = (entitlement) => new Date(entitlement.expires_at).getTime();
+// `graceDays`: how long a paid period still counts after it ends. The server sends it with
+// the list (`grace_days`), so this screen has no copy of the number to fall out of step.
+const isLivePaid = (entitlement, graceDays) =>
+  isPaid(entitlement) &&
+  ['trial', 'active', 'grace'].includes(entitlement.status) &&
+  endOf(entitlement) + graceDays * DAY_MS >= Date.now();
+const day = (value) => new Date(value).toLocaleDateString();
+
+// Where a paid subscription stands, in plain words.
+function paidLine(entitlement, graceDays) {
+  const { status } = entitlement;
+  if (status === 'revoked') {
+    if (entitlement.note === 'Refunded by Apple') return `Refunded by Apple ${day(entitlement.expires_at)}`;
+    return `${entitlement.note === 'Refunded' ? 'Refunded' : 'Ended'} ${day(entitlement.expires_at)}`;
+  }
+  if (status === 'expired') return `Ended ${day(entitlement.expires_at)}`;
+  if (status === 'grace') return `Payment failed, access until ${day(endOf(entitlement) + graceDays * DAY_MS)}`;
+  if (entitlement.cancel_at_period_end) return `Ends ${day(entitlement.expires_at)}`;
+  return `${status === 'trial' ? 'Trial ends' : 'Renews'} ${day(entitlement.expires_at)}`;
+}
+
+// Two live subscriptions on one account: which one the owner refunds.
+function duplicateLine(live) {
+  const stores = new Set(live.map((entitlement) => entitlement.source));
+  return stores.has('stripe') && stores.has('apple')
+    ? 'Two subscriptions (website and iPhone app): refund the website one in Stripe'
+    : 'Two subscriptions: refund one in Stripe';
+}
+
+const APPLE_ENVIRONMENTS = ['Sandbox', 'Production'];
+const dayAndTime = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
 const PASS_NAMES = { invite: 'invite code access', admin: 'free access' };
+const isRemovedPass = (entitlement) => PASS_NAMES[entitlement.source] && entitlement.status === 'revoked' && entitlement.revoked_by;
 const isLiveFreePass = (entitlement) => PASS_NAMES[entitlement.source] && entitlement.status === 'active';
 const messageOf = (err, fallback) => err?.response?.data?.error || fallback;
 
 export default function AccessCard() {
   const [people, setPeople] = useState(null);
+  const [graceDays, setGraceDays] = useState(0);
+  // Apple in-app purchase: whether the server has the keys, and when Apple's last test notice arrived.
+  const [apple, setApple] = useState(null);
+  // What Apple answered, per environment, the last time a test notice was asked for.
+  const [appleResults, setAppleResults] = useState([]);
   const [search, setSearch] = useState('');
   const [email, setEmail] = useState('');
   const [note, setNote] = useState('');
@@ -40,7 +87,11 @@ export default function AccessCard() {
     const request = ++latest.current;
     const res = await api.functions.invoke('adminAccess', { action: 'list', search: term });
     // a slower, older search must not replace a newer one
-    if (request === latest.current) setPeople(res.data?.people || []);
+    if (request === latest.current) {
+      setGraceDays(Number(res.data?.grace_days) || 0);
+      setApple(res.data?.apple || null);
+      setPeople(res.data?.people || []);
+    }
   };
 
   // First load decides whether the card shows at all; later searches wait for a pause in typing.
@@ -88,6 +139,30 @@ export default function AccessCard() {
       setConfirming(null);
       await load(search);
     }, 'Could not remove that access.');
+
+  // Asks Apple to send a test notice to the address set in App Store Connect, in each of
+  // its two environments: the sandbox and Production. Both matter. A Production notice is
+  // also checked against the app's Apple ID (APPLE_APP_ID), so only a Production notice
+  // arriving shows that real purchases will be heard about. Each answer is shown; the
+  // notices arrive a little later, so the list is read again after a few seconds.
+  const checkApple = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const results = [];
+    for (const environment of APPLE_ENVIRONMENTS) {
+      try {
+        await api.functions.invoke('adminAccess', { action: 'apple_check', environment });
+        results.push(`${environment}: Apple accepted the request.`);
+      } catch (err) {
+        results.push(`${environment}: ${messageOf(err, 'Could not ask Apple.')}`);
+      }
+    }
+    setAppleResults(results);
+    setTimeout(() => load(search).catch(() => {}), 5000);
+    setTimeout(() => load(search).catch(() => {}), 20000);
+    setBusy(false);
+  };
 
   if (people === false) return null;
   const rows = people || [];
@@ -166,6 +241,8 @@ export default function AccessCard() {
               {rows.map((person) => {
                 const passes = person.entitlements.filter(isLiveFreePass);
                 const notes = passes.map((p) => p.note).filter(Boolean);
+                const paid = person.entitlements.filter(isPaid);
+                const removed = person.entitlements.filter(isRemovedPass);
                 return (
                   <tr key={person.user_id} className="border-t border-border align-top">
                     <td className="px-3 py-2">
@@ -174,11 +251,23 @@ export default function AccessCard() {
                     </td>
                     <td className="px-3 py-2">
                       <span className={person.allowed ? '' : 'text-muted-foreground'}>{reasonLabel(person)}</span>
-                      {person.expires_at && (
-                        <span className="block text-[10px] text-muted-foreground">
-                          {person.cancel_at_period_end ? 'Ends' : 'Renews'} {new Date(person.expires_at).toLocaleDateString()}
+                      {paid.filter((entitlement) => isLivePaid(entitlement, graceDays)).length >= 2 && (
+                        <span className="block text-[10px] font-semibold text-destructive">
+                          {duplicateLine(paid.filter((entitlement) => isLivePaid(entitlement, graceDays)))}
                         </span>
                       )}
+                      {paid.map((entitlement) => (
+                        <span key={entitlement.id} className="block text-[10px] text-muted-foreground">
+                          {paidLine(entitlement, graceDays)}
+                          {entitlement.environment === 'Sandbox' && <span className="ml-1 rounded border border-border px-1 text-[9px]">Test purchase</span>}
+                          {entitlement.external_id && <span className="num block break-all text-[9px]">{entitlement.external_id}</span>}
+                        </span>
+                      ))}
+                      {removed.map((entitlement) => (
+                        <span key={entitlement.id} className="block text-[10px] text-muted-foreground">
+                          Free access removed by {entitlement.revoked_by} on {day(entitlement.revoked_at)}
+                        </span>
+                      ))}
                       {notes.length > 0 && <span className="block text-[10px] text-muted-foreground">{notes.join(' · ')}</span>}
                     </td>
                     <td className="px-3 py-2 text-right">
@@ -226,6 +315,32 @@ export default function AccessCard() {
       )}
       {rows.length >= 200 && (
         <p className="text-[10px] text-muted-foreground">Showing the newest 200 accounts. Search by email to find anyone else.</p>
+      )}
+      {apple?.ready && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={checkApple}
+            className="rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          >
+            Send a test notice from Apple
+          </button>
+          <div className="text-[10px] text-muted-foreground">
+            {APPLE_ENVIRONMENTS.map((environment) => {
+              const at = apple.last_test_notice?.[environment];
+              return (
+                <p key={environment}>
+                  {at ? `${environment}: last test notice received ${dayAndTime(at)}` : `${environment}: no test notice received yet`}
+                </p>
+              );
+            })}
+            {appleResults.map((line) => (
+              <p key={line} role="status">{line}</p>
+            ))}
+            <p>A Production notice is the one that proves real purchases will be heard about.</p>
+          </div>
+        </div>
       )}
     </section>
   );

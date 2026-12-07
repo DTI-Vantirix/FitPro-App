@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { certFingerprints } from './well-known.js';
@@ -10,6 +12,23 @@ try {
   process.loadEnvFile?.(path.join(SERVER_ROOT, '.env'));
 } catch {
   // no .env file: fine
+}
+
+// Apple Root CA - G3, the root every App Store signature chains to. Public, and committed:
+// it is the one certificate the server trusts for Apple's signatures. The fingerprint is
+// the one on Apple's trust-store list; a test compares the committed file with it.
+export const APPLE_ROOT_G3_SHA256 = '63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79';
+const APPLE_ROOT_PEM = fs.readFileSync(path.join(here, 'billing', 'apple', 'AppleRootCA-G3.pem'), 'utf8');
+
+/** Is this the text of a P-256 private key (what App Store Connect hands out as a .p8 file)? */
+function isP256PrivateKey(pem) {
+  if (!pem) return false;
+  try {
+    const key = crypto.createPrivateKey(pem);
+    return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+  } catch {
+    return false;
+  }
 }
 
 const list = (value) =>
@@ -35,6 +54,38 @@ export function loadConfig(env = process.env) {
   if (production && jwtSecret.length < 32) {
     throw new Error('JWT_SECRET must be set to at least 32 random characters in production');
   }
+
+  // Stripe (subscriptions bought on the website). All four or nothing: with any one
+  // missing the server runs as if there were none, and says so once at start-up.
+  const stripe = {
+    secretKey: (env.STRIPE_SECRET_KEY || '').trim(),
+    webhookSecret: (env.STRIPE_WEBHOOK_SECRET || '').trim(),
+    prices: {
+      monthly: (env.STRIPE_PRICE_MONTHLY || '').trim(),
+      annual: (env.STRIPE_PRICE_ANNUAL || '').trim(),
+    },
+  };
+  stripe.ready = Boolean(stripe.secretKey && stripe.webhookSecret && stripe.prices.monthly && stripe.prices.annual);
+  const subscriptions = env.SUBSCRIPTIONS === 'on';
+
+  // Apple (subscriptions bought in the iPhone app). The three key settings or nothing.
+  // The trusted root is always the committed certificate: no setting can replace it.
+  const sandboxList = list(env.APPLE_SANDBOX_EMAILS).map((email) => email.toLowerCase());
+  const apple = {
+    issuerId: (env.APPLE_IAP_ISSUER_ID || '').trim(),
+    keyId: (env.APPLE_IAP_KEY_ID || '').trim(),
+    // The whole text of the .p8 file. Hosts that keep a setting on one line hold its line
+    // breaks as a backslash followed by the letter n.
+    privateKey: (env.APPLE_IAP_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim(),
+    bundleId: (env.APPLE_BUNDLE_ID || '').trim() || 'com.vantrarun.app',
+    appAppleId: (env.APPLE_APP_ID || '').trim() || '6840079015',
+    // VantraRun account emails whose sandbox (test) purchases are honoured. Empty: none.
+    sandboxEmails: sandboxList.filter((email) => email !== '*'),
+    // "*" means every account, and is never honoured in production.
+    sandboxEveryone: sandboxList.includes('*') && !production,
+    roots: [APPLE_ROOT_PEM],
+  };
+  apple.ready = Boolean(apple.issuerId && apple.keyId && isP256PrivateKey(apple.privateKey));
 
   return {
     production,
@@ -70,7 +121,22 @@ export function loadConfig(env = process.env) {
     routerApiKey: env.ROUTER_API_KEY || '',
     // Off: sign-up needs an invite code. On: anyone can sign up, and an account
     // without access is told to subscribe or enter a code (docs/decisions.md).
-    subscriptions: env.SUBSCRIPTIONS === 'on',
+    subscriptions,
+    stripe,
+    // Selling needs the switch and the keys. Looking after people who already pay
+    // (the webhook, the portal, cancel on delete) needs only the keys.
+    selling: subscriptions && stripe.ready,
+    apple,
+    // The iPhone app offers Apple's purchase only with the switch and the Apple keys.
+    // Claiming a purchase already made, notices and the sweeps need only the keys.
+    sellingInApp: subscriptions && apple.ready,
+    // Sign-up with no invite code (only possible with SUBSCRIPTIONS on) sends a
+    // verification email to whatever address is typed, so it is capped: this many such
+    // emails an hour across everyone, and this many such sign-ups an hour from one network.
+    signup: {
+      openMailsPerHour: Number(env.OPEN_SIGNUP_MAILS_PER_HOUR) > 0 ? Number(env.OPEN_SIGNUP_MAILS_PER_HOUR) : 300,
+      openPerNetworkPerHour: 10,
+    },
     // Outside production, auth responses include the emailed code so you can
     // test sign-up without a mail provider. Never on in production.
     exposeDevCodes: !production && env.EXPOSE_DEV_CODES !== 'false',
