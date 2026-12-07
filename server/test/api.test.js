@@ -902,7 +902,7 @@ describe('the server refuses product calls without access', () => {
     assert.equal(report.status, 201, 'a crash on the way in can still be reported');
 
     const gone = await call('DELETE', '/api/auth/me', { token: login.data.access_token, body: { password: 'third-horse-3' } });
-    assert.deepEqual(gone, { status: 200, data: { ok: true, deleted: true } });
+    assert.deepEqual(gone, { status: 200, data: { ok: true, deleted: true, apple_subscription: false } });
     assert.equal((await db.query('select id from users where id = $1', [zed.user.id])).length, 0);
   });
 });
@@ -2699,7 +2699,7 @@ describe('your data: an account with a subscription', () => {
       return real(id);
     };
     try {
-      assert.deepEqual(await remove(store, del), { status: 200, data: { ok: true, deleted: true } });
+      assert.deepEqual(await remove(store, del), { status: 200, data: { ok: true, deleted: true, apple_subscription: false } });
     } finally {
       store.fake.deleteCustomer = real;
     }
@@ -2723,7 +2723,7 @@ describe('your data: an account with a subscription', () => {
     assert.equal((await store.runs(kay)).status, 200, 'and still has what they pay for');
     assert.equal(store.fake.state.subscriptions.get(sub.id).status, 'trialing');
 
-    assert.deepEqual(await remove(store, kay), { status: 200, data: { ok: true, deleted: true } }, 'trying again succeeds');
+    assert.deepEqual(await remove(store, kay), { status: 200, data: { ok: true, deleted: true, apple_subscription: false } }, 'trying again succeeds');
     assert.equal(await userRow(kay.user.id), undefined);
     assert.equal(store.fake.state.subscriptions.get(sub.id).status, 'canceled');
   });
@@ -2758,7 +2758,7 @@ describe('your data: an account with a subscription', () => {
   test('an account that never subscribed is deleted with no Stripe call', async () => {
     const nan = await legacyUser('nan.never@example.com');
     const calls = store.fake.calls.length;
-    assert.deepEqual(await remove(store, nan), { status: 200, data: { ok: true, deleted: true } });
+    assert.deepEqual(await remove(store, nan), { status: 200, data: { ok: true, deleted: true, apple_subscription: false } });
     assert.equal(store.fake.calls.length, calls);
     assert.equal(await userRow(nan.user.id), undefined);
   });
@@ -3404,7 +3404,7 @@ describe('deleting an account leaves nothing behind at Stripe', () => {
     const session = store.sessionOf(oda);
     assert.equal(session.status, 'open');
 
-    assert.deepEqual(await remove(oda), { status: 200, data: { ok: true, deleted: true } });
+    assert.deepEqual(await remove(oda), { status: 200, data: { ok: true, deleted: true, apple_subscription: false } });
     assert.equal(store.fake.state.sessions.get(session.id).status, 'expired', 'nobody can pay into a deleted account');
     const order = store.fake.calls.filter((c) => ['expireCheckoutSession', 'deleteCustomer'].includes(c.method) && (c.args.sessionId === session.id || c.args.customerId === session.customer)).map((c) => c.method);
     assert.deepEqual(order, ['expireCheckoutSession', 'deleteCustomer']);
@@ -4965,5 +4965,113 @@ describe('the owner sees Apple subscriptions and can test the connection', () =>
     // a server without the keys says so
     const plain = await call('POST', '/api/functions/adminAccess', { token: admin.token, body: { action: 'list', search: 'nobody-by-this-name' } });
     assert.equal(plain.data.apple.ready, false);
+  });
+});
+
+describe('your data: an account with an Apple subscription', () => {
+  let store;
+  const remove = (who, password = 'correct-horse-1') => store.on('DELETE', '/api/auth/me', { token: who.token, body: { password } });
+
+  before(async () => {
+    store = await appStore();
+  });
+  after(async () => {
+    await store?.close();
+  });
+
+  test('deleting an account with an Apple subscription says it is still being billed', async () => {
+    const del = await legacyUser('del.applebilled@iap.example.com');
+    const bought = store.fake.buy({ token: del.user.id });
+    await store.claim(del, bought.jws);
+    const calls = store.fake.calls.length;
+    assert.deepEqual(await remove(del), { status: 200, data: { ok: true, deleted: true, apple_subscription: true } });
+    assert.equal(await userRow(del.user.id), undefined, 'the account is gone');
+    assert.deepEqual(await entitlementsOf(del.user.id), [], 'and its rows with it');
+    assert.equal(await appleRow(bought.originalTransactionId), null);
+    assert.equal(store.fake.calls.length, calls, 'Apple was not called: it cannot be told to stop billing');
+    assert.equal(store.fake.state.subscriptions.get(bought.originalTransactionId).status, 1, 'the subscription runs on at Apple');
+  });
+
+  test('an account with no Apple subscription answers false', async () => {
+    const none = await legacyUser('nan.noapple@iap.example.com');
+    assert.deepEqual(await remove(none), { status: 200, data: { ok: true, deleted: true, apple_subscription: false } });
+    // one that has ended, or was refunded, is not being billed
+    for (const end of ['expire', 'refund']) {
+      const who = await legacyUser(`${end}.before.delete@iap.example.com`);
+      const bought = store.fake.buy({ token: who.user.id, trial: false });
+      await store.claim(who, bought.jws);
+      if (end === 'refund') store.fake.refund(bought.originalTransactionId);
+      else store.fake.set(bought.originalTransactionId, { status: 2, transaction: { expiresDate: Date.now() - 1000 } });
+      await store.sync(bought.originalTransactionId);
+      assert.deepEqual(await remove(who), { status: 200, data: { ok: true, deleted: true, apple_subscription: false } }, end);
+    }
+    // a payment Apple is still retrying is a subscription that is still there
+    const retry = await legacyUser('ret.retrying@iap.example.com');
+    const bought = store.fake.buy({ token: retry.user.id, trial: false });
+    store.fake.set(bought.originalTransactionId, { status: 3, transaction: { expiresDate: Date.now() - 10 * DAY_MS } });
+    await store.claim(retry, bought.jws);
+    assert.equal((await remove(retry)).data.apple_subscription, true);
+  });
+
+  test("a notice for a deleted account's subscription writes nothing", async () => {
+    const gone = await legacyUser('gil.gone@iap.example.com');
+    const bought = store.fake.buy({ token: gone.user.id, trial: false });
+    await store.claim(gone, bought.jws);
+    await remove(gone);
+    store.fake.renew(bought.originalTransactionId);
+    const users = (await db.query('select count(*)::int as n from users', []))[0].n;
+    assert.deepEqual(await store.notify(store.fake.notification('DID_RENEW', null, bought.originalTransactionId)), { status: 200, data: { received: true } });
+    assert.equal(await appleRow(bought.originalTransactionId), null, 'no row');
+    assert.equal(await userRow(gone.user.id), undefined, 'no user');
+    assert.equal((await db.query('select count(*)::int as n from users', []))[0].n, users);
+  });
+
+  test("a new account can restore a deleted account's subscription", async () => {
+    const first = await legacyUser('fay.firstaccount@iap.example.com');
+    const bought = store.fake.buy({ token: first.user.id, trial: false });
+    await store.claim(first, bought.jws);
+    assert.equal((await remove(first)).data.apple_subscription, true);
+    // they are still paying Apple: a new account, on the same phone, taps Restore purchases
+    const second = await legacyUser('sue.secondaccount@iap.example.com');
+    const res = await store.claim(second, store.fake.signedTransaction(bought.originalTransactionId));
+    assert.deepEqual(res.data.results, [{ original_transaction_id: bought.originalTransactionId, outcome: 'claimed' }]);
+    assert.equal(res.data.allowed, true);
+    assert.deepEqual((await appleRows(bought.originalTransactionId)).map((r) => r.user_id), [second.user.id]);
+  });
+
+  test('a new account that never presents the transaction gets nothing from it', async () => {
+    const email = 'sam.sameemail@iap.example.com';
+    const first = await legacyUser(email);
+    const bought = store.fake.buy({ token: first.user.id, trial: false });
+    await store.claim(first, bought.jws);
+    await remove(first);
+    // the same email signs up again; a notice arrives; they never tap Restore
+    const again = await legacyUser(email);
+    assert.notEqual(again.user.id, first.user.id);
+    store.fake.renew(bought.originalTransactionId);
+    await store.notify(store.fake.notification('DID_RENEW', null, bought.originalTransactionId));
+    const status = await store.access(again);
+    assert.equal(status.data.allowed, false);
+    assert.deepEqual(await entitlementsOf(again.user.id), []);
+    assert.deepEqual(await store.runs(again), NO_ACCESS_ON);
+  });
+
+  test('Apple being down does not stop a deletion', async () => {
+    const dan = await legacyUser('dan.deleteswhiledown@iap.example.com');
+    const bought = store.fake.buy({ token: dan.user.id });
+    await store.claim(dan, bought.jws);
+    store.fake.failNext('getSubscriptionStatuses', 5);
+    store.fake.failNext('requestTestNotification', 5);
+    store.fake.failNext('getNotificationHistory', 5);
+    assert.deepEqual(await remove(dan), { status: 200, data: { ok: true, deleted: true, apple_subscription: true } });
+    assert.equal(await userRow(dan.user.id), undefined);
+    store.fake.failNext('getSubscriptionStatuses', 0);
+    // nor does a server from which the Apple keys have been taken out
+    const kim = await legacyUser('kim.keysgone@iap.example.com');
+    const kimBuy = store.fake.buy({ token: kim.user.id });
+    await store.claim(kim, kimBuy.jws);
+    assert.deepEqual(await call('DELETE', '/api/auth/me', { token: kim.token, body: { password: 'correct-horse-1' } }), {
+      status: 200, data: { ok: true, deleted: true, apple_subscription: true },
+    });
   });
 });

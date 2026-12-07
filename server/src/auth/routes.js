@@ -293,14 +293,17 @@ export function registerAuthRoutes(router, config) {
     }
     // The Stripe customer goes first, then the account (src/billing/account.js). If Stripe
     // cannot be told, the account stays so the person can try again.
+    let result;
     try {
-      await deleteAccount({ db: ctx.db, stripe: ctx.stripe, config: ctx.config, user });
+      result = await deleteAccount({ db: ctx.db, stripe: ctx.stripe, config: ctx.config, user });
     } catch (error) {
       if (!(error instanceof StripeError)) throw error;
       console.error(`[billing] account deletion stopped: ${error.message}`);
       throw new HttpError(502, 'We could not cancel your subscription, so your account was not deleted. Try again in a few minutes, or email info@dtisys.com.');
     }
-    return { ok: true, deleted: true };
+    // `apple_subscription`: a subscription bought in the iPhone app was still running. It
+    // cannot be cancelled from here; the screens tell the person to cancel it with Apple.
+    return { ok: true, deleted: true, apple_subscription: Boolean(result?.appleSubscription) };
   });
 
   router.add('POST', '/api/auth/change-password', async (ctx) => {
