@@ -113,6 +113,40 @@ await test('someone Apple is retrying is sent to manage, not to buy again', asyn
   assert.deepEqual([m.heading, m.lead, m.action], ['Apple could not take your last payment', 'Update your payment method in your Apple account to get back in.', 'Manage subscription']);
 });
 
+await test('payment-failed wording is only for a payment that failed', async () => {
+  // An Apple subscription on record that is not in a payment retry, on a closed account: a
+  // stale copy (Apple could not be asked). Nothing says a payment failed.
+  for (const state of ['active', 'trial']) {
+    const m = model({ status: status({ apple: { ...status().apple, subscription: { plan: 'annual', status: state, expiresAt: '2026-11-20T00:00:00.000Z', cancelAtPeriodEnd: false, environment: 'Production' } } }) });
+    assert.equal(m.state, 'plans', state);
+    assert.ok(!/could not take|did not go through/i.test([m.heading, m.lead].join(' ')), state);
+    assert.equal(m.action, null);
+    assert.equal(m.showApple, true);
+  }
+  // the same for a website subscription that is not in a payment retry
+  const web = model({ status: status({ subscription: { plan: 'monthly', status: 'active', expiresAt: '2026-11-20T00:00:00.000Z', cancelAtPeriodEnd: false } }) });
+  assert.equal(web.state, 'plans');
+});
+
+await test('Restore purchases is offered in every closed state on an iPhone', async () => {
+  const appleSub = (state) => ({ ...status().apple, subscription: { plan: 'annual', status: state, expiresAt: '2026-11-20T00:00:00.000Z', cancelAtPeriodEnd: false, environment: 'Production' } });
+  const closedStates = {
+    plans: model(),
+    'plans, stale Apple row': model({ status: status({ apple: appleSub('active') }) }),
+    apple_payment_failed: model({ status: status({ apple: appleSub('grace') }) }),
+    stripe_payment_failed: model({ status: status({ subscription: { plan: 'monthly', status: 'grace', expiresAt: '2026-11-20T00:00:00.000Z', cancelAtPeriodEnd: false } }) }),
+    'website subscriber': model({ status: status({ paid: 'stripe' }) }),
+    'App Store unreachable': model({ plans: [], storeFailed: true }),
+    'nothing to sell here': model({ status: status({ apple: { ...status().apple, selling: false } }), storefront: 'CAN' }),
+    'status not loaded': model({ status: null }),
+  };
+  for (const [name, m] of Object.entries(closedStates)) assert.equal(m.showRestore, true, name);
+  // not on Android (there is no Apple account to restore from), and not on the old invite screen
+  assert.equal(model({ platform: 'android', storefront: null }).showRestore, false);
+  assert.equal(model({ access: { allowed: false, subscriptions: false } }).showRestore, false);
+  assert.equal(model({ access: null }).showRestore, false);
+});
+
 await test('with the switch off the old invite screen is used', async () => {
   for (const access of [{ allowed: false, subscriptions: false }, { allowed: false }, null]) {
     const m = model({ access });

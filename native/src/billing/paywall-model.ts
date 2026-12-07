@@ -49,6 +49,8 @@ export type Paywall = {
   action: string | null;
   /** Apple could not be reached for the plans: "Try again" is offered. */
   storeDown: boolean;
+  /** "Restore purchases": on an iPhone, in every closed state where the server sells subscriptions. */
+  showRestore: boolean;
 };
 
 const NAMES: Record<Plan, { title: string; per: string }> = {
@@ -61,21 +63,29 @@ export const LEAD = 'VantraRun coaches each run against your own five zones, wit
 export const STORE_DOWN = 'The App Store could not be reached. Try again.';
 export const PENDING = 'Waiting for approval. VantraRun opens as soon as the purchase is approved.';
 
-const nothing = { showApple: false, showWebsite: false, websiteLine: null, trial: false, choices: [] as PlanChoice[], priceLine: () => '', terms: () => [] as string[], action: null, storeDown: false };
+const nothing = { showApple: false, showWebsite: false, websiteLine: null, trial: false, choices: [] as PlanChoice[], priceLine: () => '', terms: () => [] as string[], action: null, storeDown: false, showRestore: false };
 
 export function paywallModel({ status, access, plans, eligible, storefront, platform, webHost, storeFailed = false }: PaywallInput): Paywall {
-  // The server does not sell (or could not say): the invite code is the only way in, as before.
-  if (access?.subscriptions !== true || !status) return { ...nothing, state: 'invite_only', heading: '', lead: '' };
-
-  // A payment that failed and ran out of allowance is put right where it was made, never by a second subscription.
-  if (status.subscription?.status === 'grace') {
-    return { ...nothing, state: 'stripe_payment_failed', heading: 'Your last payment did not go through', lead: 'Update your card to get back in.', action: 'Update payment details' };
-  }
-  if (status.apple.subscription) {
-    return { ...nothing, state: 'apple_payment_failed', heading: 'Apple could not take your last payment', lead: 'Update your payment method in your Apple account to get back in.', action: 'Manage subscription' };
-  }
-
+  // The server does not sell: the invite code is the only way in, on the screen as it always was.
+  if (access?.subscriptions !== true) return { ...nothing, state: 'invite_only', heading: '', lead: '' };
   const ios = platform === 'ios';
+  // Someone who paid Apple and is shut out (a lost notice, a reinstall, another phone) must
+  // always be able to say so: Restore purchases is there in every closed state on an iPhone.
+  const showRestore = ios;
+  // The status could not be read: nothing can be offered for sale yet.
+  if (!status) return { ...nothing, state: 'invite_only', heading: '', lead: '', showRestore };
+
+  // A payment that failed and ran out of allowance is put right where it was made, never by
+  // a second subscription. Only a payment that failed (`grace`) is described that way: any
+  // other subscription on record for a closed account is a stale copy, and gets the
+  // ordinary paywall.
+  if (status.subscription?.status === 'grace') {
+    return { ...nothing, state: 'stripe_payment_failed', heading: 'Your last payment did not go through', lead: 'Update your card to get back in.', action: 'Update payment details', showRestore };
+  }
+  if (status.apple.subscription?.status === 'grace') {
+    return { ...nothing, state: 'apple_payment_failed', heading: 'Apple could not take your last payment', lead: 'Update your payment method in your Apple account to get back in.', action: 'Manage subscription', showRestore };
+  }
+
   const offered = ORDER.flatMap((name) => plans.filter((plan) => plan.plan === name).slice(0, 1));
   const showApple = ios && status.apple.selling && offered.length > 0 && status.paid !== 'stripe';
   const web = status.web.selling ? status.web.plans : null;
@@ -89,7 +99,7 @@ export function paywallModel({ status, access, plans, eligible, storefront, plat
 
   const storeDown = ios && status.apple.selling && offered.length === 0 && storeFailed;
   if (!showApple && !showWebsite) {
-    return { ...nothing, state: 'invite_only', heading: 'Subscribe to VantraRun', lead: 'Subscribing is not available here yet.', storeDown };
+    return { ...nothing, state: 'invite_only', heading: 'Subscribe to VantraRun', lead: 'Subscribing is not available here yet.', storeDown, showRestore };
   }
 
   return {
@@ -120,6 +130,7 @@ export function paywallModel({ status, access, plans, eligible, storefront, plat
     },
     action: null,
     storeDown,
+    showRestore,
   };
 }
 

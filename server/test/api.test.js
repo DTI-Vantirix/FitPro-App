@@ -5399,4 +5399,46 @@ describe('Apple subscriptions: after the review', () => {
     // the fields the phone already read are all still there
     assert.deepEqual(Object.keys(both).sort(), ['allowed', 'cancel_at_period_end', 'expires_at', 'free_pass', 'plan', 'reason', 'renews', 'source', 'subscriptions']);
   });
+
+  test('website checkout is refused for a payment Apple is retrying, and asks Apple about any other stale Apple row first', async () => {
+    const stripeFake = createFakeStripe();
+    const both = await appStore({ selling: true, stripe: TEST_STRIPE }, { stripe: stripeFake });
+    const checkout = (who) => both.subscription(who, { action: 'checkout', plan: 'monthly' });
+    const ALREADY = 'You already have a subscription through the iPhone app. Manage it on your iPhone: Settings, your name, Subscriptions.';
+    // An account whose stored Apple row says "active" but ran out ten days ago: the notices were lost.
+    const staleRow = async (email) => {
+      const who = await legacyUser(email);
+      const bought = both.fake.buy({ token: who.user.id, trial: false });
+      await db.query(
+        `insert into entitlements (user_id, source, status, plan, expires_at, external_id, environment) values ($1, 'apple', 'active', 'monthly', $2, $3, 'Production') returning id`,
+        [who.user.id, daysFromNow(-10), bought.originalTransactionId]
+      );
+      return { who, id: bought.originalTransactionId };
+    };
+    try {
+      // Apple says it ended: the row is put right and the website sells
+      const ended = await staleRow('eve.staleended@iap.example.com');
+      both.fake.set(ended.id, { status: 2, transaction: { expiresDate: Date.now() - 10 * DAY_MS } });
+      const status = await both.subscription(ended.who, { action: 'status' });
+      assert.equal(status.data.apple.subscription.status, 'active', 'the stale copy, as stored');
+      const sold = await checkout(ended.who);
+      assert.equal(sold.status, 200, JSON.stringify(sold.data));
+      assert.equal((await appleRow(ended.id)).status, 'expired');
+
+      // Apple says it renewed: nothing is sold, and the account is open again
+      const renewed = await staleRow('ria.stalerenewed@iap.example.com');
+      const refused = await checkout(renewed.who);
+      assert.deepEqual([refused.status, refused.data.error], [409, ALREADY]);
+      assert.equal((await both.runs(renewed.who)).status, 200);
+      assert.equal(stripeFake.callsTo('createCustomer').filter((c) => c.args.userId === renewed.who.user.id).length, 0);
+
+      // Apple cannot be asked: nothing is sold on a guess
+      const unknown = await staleRow('uri.staleunknown@iap.example.com');
+      both.fake.failNext('getSubscriptionStatuses');
+      assert.deepEqual(await checkout(unknown.who), PROVIDER_DOWN);
+      assert.equal(stripeFake.callsTo('createCustomer').filter((c) => c.args.userId === unknown.who.user.id).length, 0);
+    } finally {
+      await both.close();
+    }
+  });
 });

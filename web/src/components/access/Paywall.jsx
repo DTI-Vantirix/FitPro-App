@@ -198,7 +198,9 @@ export default function Paywall({ email, onAllowed, fallback }) {
     );
   }
 
-  if (!status.selling && status.subscription?.status !== 'grace' && !status.apple?.subscription) return fallback;
+  // Apple is retrying a payment for a subscription bought in the iPhone app.
+  const appleRetrying = status.apple?.subscription?.status === 'grace';
+  if (!status.selling && status.subscription?.status !== 'grace' && !appleRetrying) return fallback;
 
   const inviteCode = (
     <div className="mt-5 border-t border-border pt-4">
@@ -233,10 +235,12 @@ export default function Paywall({ email, onAllowed, fallback }) {
     );
   }
 
-  // A subscription bought in the iPhone app that no longer opens the account: Apple is
-  // retrying a payment and the allowance has run out. Only Apple can put that right, so
-  // nothing is sold here (the server refuses checkout for this account too).
-  if (status.apple?.subscription) {
+  // A subscription bought in the iPhone app that no longer opens the account because
+  // Apple is retrying a payment and the allowance has run out. Only Apple can put that
+  // right, so nothing is sold here (the server refuses checkout for this account too).
+  // Any other Apple row on a closed account is a stale copy, not a failed payment: the
+  // ordinary paywall below is shown, and the server asks Apple before it sells.
+  if (appleRetrying) {
     return (
       <Shell email={email}>
         <h1 className="font-heading text-2xl leading-tight">Apple could not take your last payment</h1>

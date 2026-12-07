@@ -105,6 +105,7 @@ export function Paywall() {
       <Action label={model.action ?? ''} busy={working}
         onPress={() => { if (model.state === 'apple_payment_failed') void billing.store.manage().catch(() => {}); else void updateCard(); }} />
       <Action label="Check again" onPress={() => { void tryAgain(); }} busy={working} variant="ghost" />
+      {model.showRestore && <Action label="Restore purchases" onPress={() => { void billing.restore(); }} busy={working} secondary />}
       {footer}
     </Screen>;
   }
@@ -144,6 +145,9 @@ export function Paywall() {
       {' '}and the{' '}
       <Text style={styles.link} accessibilityRole="link" onPress={() => open(`${WEB_URL}/privacy`)}>Privacy policy</Text>.
     </Text>}
+
+    {/* Always there on an iPhone, also when nothing can be bought on this screen. */}
+    {model.showRestore && !model.showApple && <Action label="Restore purchases" onPress={() => { void billing.restore(); }} busy={working} secondary />}
 
     {/* Someone back from paying on the website gets in when the app comes to the front; this is the same look, by hand. */}
     {model.showWebsite && <Action label="Check access again" onPress={() => { void tryAgain(); }} busy={working} variant="ghost" />}

@@ -125,13 +125,29 @@ async function withStripe(work) {
   }
 }
 
-async function checkout({ db, user, body, config, stripe }) {
+async function checkout({ db, user, body, config, stripe, apple }) {
   if (!config.selling) throw new HttpError(503, UNAVAILABLE);
   checkoutLimit(`checkout:${user.id}`);
   // One subscription per account: someone who pays through Apple is not sold a second
   // one here. Before anything is asked of Stripe, so no customer is made for them.
-  if (await appleRowOf(db, user.id)) {
-    throw new HttpError(409, 'You already have a subscription through the iPhone app. Manage it on your iPhone: Settings, your name, Subscriptions.');
+  // "Pays through Apple" means the Apple subscription still opens the account, or Apple is
+  // retrying its payment. Any other Apple row on record is a stale copy (its period ran
+  // out and nothing was heard): Apple is asked before anything is sold, and nothing is
+  // sold on a guess when it cannot be asked.
+  const viaApple = () => new HttpError(409, 'You already have a subscription through the iPhone app. Manage it on your iPhone: Settings, your name, Subscriptions.');
+  const stillApples = (row) => Boolean(row) && (row.status === 'grace' || isLive(row));
+  let appleRow = await appleRowOf(db, user.id);
+  if (stillApples(appleRow)) throw viaApple();
+  if (appleRow && config.apple?.ready) {
+    try {
+      await syncAppleSubscription(db, apple, config, { originalTransactionId: appleRow.external_id, environment: appleRow.environment });
+    } catch (error) {
+      if (!(error instanceof AppleError)) throw error;
+      console.error(`[billing] ${error.message}`);
+      throw new HttpError(502, PROVIDER_DOWN);
+    }
+    appleRow = await appleRowOf(db, user.id);
+    if (stillApples(appleRow)) throw viaApple();
   }
   if (!(await withStripe(() => pricesMatch(db, stripe, config)))) throw new HttpError(503, UNAVAILABLE);
 
@@ -297,7 +313,7 @@ async function appleClaim({ db, user, body, config, apple }) {
 export default async function subscription({ db, user, body, config, stripe, apple }) {
   const action = body?.action || 'status';
   if (action === 'status') return subscriptionStatus(db, config, user);
-  if (action === 'checkout') return checkout({ db, user, body, config, stripe });
+  if (action === 'checkout') return checkout({ db, user, body, config, stripe, apple });
   if (action === 'apple_claim') return appleClaim({ db, user, body, config, apple });
   // The rest look after a subscription that already exists. They need the keys but not
   // the switch: turning SUBSCRIPTIONS off stops new sales, never the care of a payer.
