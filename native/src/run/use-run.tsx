@@ -3,7 +3,9 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { useSession } from '../auth/session';
+import { readAccessCache } from '../access/access-cache';
 import { useAccessGate } from '../access/access-gate';
+import { offlineAllowed } from '../billing/flow';
 import { ApiError, fetchMe, listZones, loadProfile } from './api';
 import type { RunState } from './engine';
 import { deviceCache } from './device/run-files';
@@ -23,7 +25,8 @@ type Account = {
   /** True, false, or null when the server could not be asked. */
   setupNeeded: boolean | null;
   error: string | null;
-  /** The invite check could not be reached, but this sign-in passed it before on this phone. */
+  /** The access check could not be reached, but this sign-in passed it before on this phone
+   * and what it passed with (a paid period plus three days, or a free pass) has not run out. */
   offlineAccess: boolean;
   reload: () => Promise<void>;
 };
@@ -48,11 +51,15 @@ export function RunAccountProvider({ children }: { children: React.ReactNode }) 
   // With no signal the invite check cannot be made. A sign-in that already passed it on this
   // phone (its owner id is only ever cached after a pass) may still record a run: the server
   // checks the invite again on every upload. Health import keeps its own strict gate.
+  // For a subscriber that lasts three days past the paid period and no longer: what the
+  // server last said is remembered with the sign-in (access/access-cache.ts).
   const [knownToken, setKnownToken] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     if (!accessToken || gate !== 'error') { setKnownToken(null); return; }
-    void cachedOwner(accessToken).then((id) => { if (live) setKnownToken(id ? accessToken : null); });
+    void Promise.all([cachedOwner(accessToken), readAccessCache(accessToken)]).then(([id, cache]) => {
+      if (live) setKnownToken(id && offlineAllowed(cache, Date.now()) ? accessToken : null);
+    });
     return () => { live = false; };
   }, [accessToken, gate]);
   const offlineAccess = Boolean(accessToken) && gate === 'error' && knownToken === accessToken;

@@ -3,6 +3,7 @@
  * Profile, zones and routes use the same entity routes the website uses. Runs are read
  * (never written) with one entity query, shared by listServerRuns and listRunsToShare.
  */
+import { noteReply } from '../access/no-access';
 import { API_URL, APP_AUTH_URL, ENTITIES_URL, FUNCTIONS_URL, INGEST_URL } from '../config';
 import type { Maneuver } from './directions';
 import { validLatLng, type LatLng } from './geo';
@@ -75,6 +76,9 @@ async function call(method: string, url: string, opts: { token?: string; body?: 
   } catch {
     data = text;
   }
+  // "This account has no access" (a subscription that ended, a pass taken back): the access
+  // gate hears of it and asks the server for the account's status again.
+  noteReply(response.status, data);
   return { status: response.status, data };
 }
 

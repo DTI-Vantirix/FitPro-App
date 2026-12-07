@@ -1,3 +1,4 @@
+import { noteReply } from '../access/no-access';
 import { INGEST_URL } from '../config';
 import { SPIKE_WORKOUT } from './spike-workout';
 
@@ -24,6 +25,7 @@ export async function sendSyntheticWorkout(accessToken: string): Promise<IngestR
   let action: string | null = null;
   try {
     const data: unknown = JSON.parse(rawResponse);
+    noteReply(response.status, data);
     if (data && typeof data === 'object' && 'action' in data) {
       const maybeAction = (data as { action?: unknown }).action;
       if (maybeAction === 'created' || maybeAction === 'updated') action = maybeAction;

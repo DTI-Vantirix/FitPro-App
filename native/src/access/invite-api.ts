@@ -4,7 +4,21 @@ import { API_URL } from '../config';
 // This is not a new backend endpoint and does not read or write health data.
 export const INVITE_ACCESS_URL = `${API_URL}/api/functions/inviteAccess`;
 
-export type InviteAccessResult = { allowed: boolean; admin?: boolean; error?: string };
+export type InviteAccessResult = {
+  allowed: boolean;
+  admin?: boolean;
+  error?: string;
+  /** Why the account has access; null without access. */
+  reason?: 'admin' | 'invite' | 'granted' | 'trial' | 'subscription' | null;
+  /** Where the access comes from: a subscription on the website or in the app, a code, a free pass. */
+  source?: 'stripe' | 'apple' | 'invite' | 'admin' | null;
+  plan?: 'monthly' | 'annual' | null;
+  /** End of the paid period; null for a free pass. */
+  expires_at?: string | null;
+  cancel_at_period_end?: boolean;
+  /** Does the server sell subscriptions? False (or absent, on an older server): invite codes only. */
+  subscriptions?: boolean;
+};
 
 function asObject(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -51,6 +65,25 @@ async function requestInviteAccess(
     allowed: data.allowed,
     ...(typeof data.admin === 'boolean' ? { admin: data.admin } : {}),
     ...(typeof data.error === 'string' ? { error: data.error } : {}),
+    ...why(data),
+  };
+}
+
+const REASONS = ['admin', 'invite', 'granted', 'trial', 'subscription'] as const;
+const SOURCES = ['stripe', 'apple', 'invite', 'admin'] as const;
+const oneOf = <T extends string>(allowed: readonly T[], value: unknown): T | null =>
+  (allowed as readonly string[]).includes(value as string) ? (value as T) : null;
+
+/** Why the account has access, where it was paid for and until when: each field is read
+ * only when the server sent it, and a value this build does not know becomes null. */
+function why(data: Record<string, unknown>): Partial<InviteAccessResult> {
+  return {
+    ...('reason' in data ? { reason: oneOf(REASONS, data.reason) } : {}),
+    ...('source' in data ? { source: oneOf(SOURCES, data.source) } : {}),
+    ...('plan' in data ? { plan: oneOf(['monthly', 'annual'] as const, data.plan) } : {}),
+    ...('expires_at' in data ? { expires_at: typeof data.expires_at === 'string' && Number.isFinite(Date.parse(data.expires_at)) ? data.expires_at : null } : {}),
+    ...(typeof data.cancel_at_period_end === 'boolean' ? { cancel_at_period_end: data.cancel_at_period_end } : {}),
+    ...(typeof data.subscriptions === 'boolean' ? { subscriptions: data.subscriptions } : {}),
   };
 }
 
