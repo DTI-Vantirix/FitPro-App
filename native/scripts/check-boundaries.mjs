@@ -111,9 +111,12 @@ const runFiles = sourceFiles(join(native, 'src/run'));
 // One exception, and it is a read: listServerRuns in src/run/api.ts lists the runner's own
 // runs with a single POST .../Run/query. That exact call may appear once, in that file only;
 // any other mention of the Run or Workout entity routes still fails.
-const RUN_READ = "request('POST', entityUrl('Run', '/query'), { token, body: { q: mine(ownerId), sort: '-started_at', limit } })";
+// The filter always starts from the caller's own (`mine(ownerId)`); the only thing that may be
+// added is one run's id, so a past run's summary can be opened (owner, 2026-12-14).
+const RUN_READ = "request('POST', entityUrl('Run', '/query'), { token, body: { q: { ...mine(ownerId), ...only }, sort: '-started_at', limit } })";
 const runApiFile = join(native, 'src/run/api.ts');
 assert(readFileSync(runApiFile, 'utf8').split(RUN_READ).length <= 2, 'Runs may be read by one query only.');
+assert(readFileSync(runApiFile, 'utf8').includes("const only = options.id ? { id: options.id } : {};"), 'The run query may be narrowed by one run id and nothing else.');
 for (const file of [...runFiles, ...sourceFiles(join(native, 'src/social')), ...sourceFiles(join(native, 'app'))]) {
   const source = readFileSync(file, 'utf8');
   const text = file === runApiFile ? source.replace(RUN_READ, '') : source;
@@ -121,7 +124,7 @@ for (const file of [...runFiles, ...sourceFiles(join(native, 'src/social')), ...
   assert(!/HealthKit|health-connect|react-native-healthkit/.test(text) || !file.includes(`${sep}run${sep}`), `${file}: the run code must not request health permissions.`);
 }
 // The run logic is plain TypeScript: no React, React Native or Expo, so it is unit-tested as is.
-const PURE = ['zones', 'geo', 'elevation', 'tracker', 'cues', 'directions', 'engine', 'payload', 'format', 'queue', 'hr-parse', 'controller', 'route-draft', 'dashboard', 'analytics'];
+const PURE = ['zones', 'geo', 'elevation', 'detail', 'tracker', 'cues', 'directions', 'engine', 'payload', 'format', 'queue', 'hr-parse', 'controller', 'route-draft', 'dashboard', 'analytics'];
 for (const name of PURE) {
   const text = readFileSync(join(native, `src/run/${name}.ts`), 'utf8');
   for (const [, spec] of text.matchAll(importPattern)) assert(spec.startsWith('./'), `src/run/${name}.ts must stay pure but imports ${spec}.`);

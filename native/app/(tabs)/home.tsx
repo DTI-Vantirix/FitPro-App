@@ -178,19 +178,16 @@ function Home() {
             ? <IconButton icon="share-2" label={`Share ${item.routeName} to the feed`} onPress={() => router.push({ pathname: '/share-run', params: { run: serverId } })} />
             : <View style={local.noShare} />}
         </>;
-        // Only a run still kept on this phone has a summary to open.
+        // Every run opens its summary: the copy on this phone when there is one (it also knows
+        // whether the run has been sent yet), otherwise the server's.
         const localId = item.localId;
-        return localId
-          ? <Pressable key={item.key} accessibilityRole="button"
-            onPress={() => router.push({ pathname: '/run-summary', params: { id: localId } })}
-            style={({ pressed }) => [local.item, index > 0 && local.itemDivider, pressed && local.pressed]}>
-            {row}
-            <Icon name="chevron-right" size={18} color={colors.subtle} />
-          </Pressable>
-          : <View key={item.key} style={[local.item, index > 0 && local.itemDivider]}>
-            {row}
-            <View style={local.noChevron} />
-          </View>;
+        if (!localId && !serverId) return <View key={item.key} style={[local.item, index > 0 && local.itemDivider]}>{row}<View style={local.noChevron} /></View>;
+        return <Pressable key={item.key} accessibilityRole="button"
+          onPress={() => router.push({ pathname: '/run-summary', params: localId ? { id: localId, past: '1', ...(serverId ? { run: serverId } : {}) } : { run: serverId as string } })}
+          style={({ pressed }) => [local.item, index > 0 && local.itemDivider, pressed && local.pressed]}>
+          {row}
+          <Icon name="chevron-right" size={18} color={colors.subtle} />
+        </Pressable>;
       })}
     </Card>
 
