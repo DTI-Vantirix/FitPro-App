@@ -57,6 +57,10 @@ export default function RunSummary({ run }) {
                 { label: 'Max HR', value: `${run.max_hr || run.avg_hr} bpm` },
               ]
             : []),
+          // Only a run whose climb was measured has this; null is "not measured", 0 is a flat run.
+          ...(typeof run.elevation_gain_ft === 'number'
+            ? [{ label: 'Elevation gain', value: `${Math.round(run.elevation_gain_ft)} ft` }]
+            : []),
         ].map((stat) => (
           <div key={stat.label} className="bg-card p-4">
             <p className="eyebrow">{stat.label}</p>

@@ -4,6 +4,7 @@ import {
   Route as RouteIcon,
   BarChart3,
   Gauge,
+  LogOut,
   Play,
   Settings,
   Trophy,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import logoHorizontal from '@/assets/brand/vantrarun-horizontal-full-colour.svg';
 import logoMark from '@/assets/brand/vantrarun-mark-neon.svg';
+import { api } from '@/api/client';
 import { cn } from '@/lib/utils';
 
 const NAV = [
@@ -73,6 +75,15 @@ export default function AppShell() {
             <Play className="h-4 w-4" strokeWidth={2} />
             Start a run
           </Link>
+          {/* The same sign-out as the one in Settings (AccountCard). */}
+          <button
+            type="button"
+            onClick={() => api.auth.logout('/login')}
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-full border border-border px-4 py-2.5 text-sm font-medium text-steel transition-colors hover:border-primary/60 hover:text-foreground"
+          >
+            <LogOut className="h-4 w-4" strokeWidth={1.75} />
+            Sign out
+          </button>
           <p className="mt-4 vr-label text-[9px] leading-relaxed">
             miles · min/mi
           </p>

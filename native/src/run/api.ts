@@ -5,6 +5,7 @@
  */
 import { noteReply } from '../access/no-access';
 import { API_URL, APP_AUTH_URL, ENTITIES_URL, FUNCTIONS_URL, INGEST_URL } from '../config';
+import { detailFromServerRow, type RunDetail } from './detail';
 import type { Maneuver } from './directions';
 import { validLatLng, type LatLng } from './geo';
 import { classifyResponse, type SendResult } from './queue';
@@ -40,6 +41,8 @@ export type ServerRun = {
   targetZoneName: string | null;
   inZonePct: number | null;
   avgHr: number | null;
+  /** Whole feet climbed; null when the run has no elevation. */
+  elevationGainFt: number | null;
   source: string | null;
   externalId: string | null;
 };
@@ -314,6 +317,11 @@ export async function fetchDirections(token: string, routeId: string): Promise<D
 
 // ---- reading runs --------------------------------------------------------
 
+const elevationFt = (value: unknown): number | null => {
+  const feet = num(value);
+  return feet != null && feet >= 0 && feet <= 100000 ? feet : null;
+};
+
 function toServerRun(row: Record<string, unknown>): ServerRun | null {
   const id = str(row.id);
   const distanceMi = num(row.distance_mi);
@@ -332,16 +340,20 @@ function toServerRun(row: Record<string, unknown>): ServerRun | null {
     targetZoneName: str(row.target_zone_name),
     inZonePct: num(row.in_zone_pct),
     avgHr: num(row.avg_hr),
+    elevationGainFt: elevationFt(row.elevation_gain_ft),
     source: str(row.source),
     externalId: str(row.external_id),
   };
 }
 
-/** The one query that reads runs: the caller's own, newest first. */
-async function queryRuns(token: string, ownerId: string, options: { limit?: number }): Promise<Record<string, unknown>[]> {
+/** The one query that reads runs: the caller's own, newest first. With `id`, that one run of
+ * theirs and no other: the owner filter is always part of the question, so asking for
+ * someone else's run finds nothing. */
+async function queryRuns(token: string, ownerId: string, options: { limit?: number; id?: string }): Promise<Record<string, unknown>[]> {
   const asked = options.limit;
   const limit = typeof asked === 'number' && Number.isInteger(asked) && asked > 0 ? Math.min(asked, 200) : 40;
-  return items(await request('POST', entityUrl('Run', '/query'), { token, body: { q: mine(ownerId), sort: '-started_at', limit } }));
+  const only = options.id ? { id: options.id } : {};
+  return items(await request('POST', entityUrl('Run', '/query'), { token, body: { q: { ...mine(ownerId), ...only }, sort: '-started_at', limit } }));
 }
 
 /** The runner's runs as the server holds them, newest first: recorded here, on the website
@@ -357,6 +369,17 @@ export async function listRunsToShare(token: string, ownerId: string, options: {
     const run = toServerRun(row);
     return run ? [{ ...run, points: toPath(row.points) }] : [];
   });
+}
+
+/** One run of the runner's own, by the server's id, as the summary screen shows it. Null when
+ * they have no such run (deleted, or not theirs). Read only, through the same query. */
+export async function fetchRunDetail(token: string, ownerId: string, runId: string): Promise<{ serverId: string; detail: RunDetail } | null> {
+  if (!runId) return null;
+  const rows = await queryRuns(token, ownerId, { id: runId, limit: 1 });
+  // Whatever comes back, only the run that was asked for, and only the caller's, is shown.
+  const row = rows.find((item) => item.id === runId && item.created_by_id === ownerId);
+  const detail = row ? detailFromServerRow(row) : null;
+  return detail ? { serverId: runId, detail } : null;
 }
 
 // ---- saving a run --------------------------------------------------------

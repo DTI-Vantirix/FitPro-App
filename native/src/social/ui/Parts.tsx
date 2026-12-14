@@ -87,13 +87,18 @@ export function RouteTrace({ points, size = TRACE }: { points: LatLng[]; size?: 
   </View>;
 }
 
-/** Distance, pace, time, zone and the route line: the stats block of a post, also the
- * preview in the composer. */
-export function RunStatsCard({ distanceMi, avgPaceSec, durationSec, zoneName, title, points }: {
+/** "312 ft": elevation gain on a card. */
+const feetText = (feet: number) => `${Math.round(feet)} ft`;
+
+/** Distance, the stats the author chose (pace, time, zone, elevation gain) and the route line:
+ * the stats block of a post, also the preview in the composer. A pace or time of 0, an empty
+ * zone and a null elevation are stats the post does not show. */
+export function RunStatsCard({ distanceMi, avgPaceSec, durationSec, zoneName, elevationGainFt = null, title, points }: {
   distanceMi: number;
   avgPaceSec: number;
   durationSec: number;
   zoneName: string;
+  elevationGainFt?: number | null;
   title: string;
   points: LatLng[];
 }) {
@@ -106,8 +111,9 @@ export function RunStatsCard({ distanceMi, avgPaceSec, durationSec, zoneName, ti
           <Label>mi</Label>
         </View>
         <View style={styles.statsLine}>
-          <Text style={styles.statsSmall}>{formatPace(avgPaceSec)} /mi</Text>
-          <Text style={styles.statsSmall}>{formatDuration(durationSec)}</Text>
+          {avgPaceSec > 0 && <Text style={styles.statsSmall}>{formatPace(avgPaceSec)} /mi</Text>}
+          {durationSec > 0 && <Text style={styles.statsSmall}>{formatDuration(durationSec)}</Text>}
+          {elevationGainFt != null && <Text style={styles.statsSmall}>{feetText(elevationGainFt)} gain</Text>}
           {!!zoneName && <Text style={[styles.statsSmall, { color: colors.accent }]}>{zoneName}</Text>}
         </View>
       </View>
@@ -122,10 +128,11 @@ const CARD_H = 1350;
 
 /** The website's share card (web/src/lib/shareCard.js), drawn with views instead of a canvas:
  * the photo or video, a flat Ink veil so the numbers stay readable, the logo and date, the
- * route line, the distance, then pace, time and zone, and the handle and title. Every size is
- * the website's, scaled from its 1080 x 1350 card to the width this one is given.
+ * route line, the distance, then the stats the author chose (pace, time, zone, elevation
+ * gain), and the handle and title. Every size is the website's, scaled from its 1080 x 1350
+ * card to the width this one is given. A stat the post does not show has no column.
  * With no media, or media that will not load, the card is plain Ink. */
-export function ShareCard({ media, playing = true, onMediaFailed, distanceMi, avgPaceSec, durationSec, zoneName, title, handle, date, points }: {
+export function ShareCard({ media, playing = true, onMediaFailed, distanceMi, avgPaceSec, durationSec, zoneName, elevationGainFt = null, title, handle, date, points }: {
   media: MediaSource | null;
   /** A video plays only while this is true (the card is on screen). */
   playing?: boolean;
@@ -134,6 +141,7 @@ export function ShareCard({ media, playing = true, onMediaFailed, distanceMi, av
   avgPaceSec: number;
   durationSec: number;
   zoneName: string;
+  elevationGainFt?: number | null;
   title: string;
   handle: string;
   /** "27 NOV 2026" */
@@ -145,11 +153,21 @@ export function ShareCard({ media, playing = true, onMediaFailed, distanceMi, av
   const shown = media && media.uri !== failedUri ? media : null;
   const s = width / CARD_W;
   const distance = (Number(distanceMi) || 0).toFixed(2);
-  const columns: [string, string][] = [['Pace', formatPace(avgPaceSec)], ['Time', formatDuration(durationSec)], ['Zone', zoneName || '—']];
+  const columns: [string, string][] = [];
+  if (avgPaceSec > 0) columns.push(['Pace', formatPace(avgPaceSec)]);
+  if (durationSec > 0) columns.push(['Time', formatDuration(durationSec)]);
+  if (zoneName) columns.push(['Zone', zoneName]);
+  if (elevationGainFt != null) columns.push(['Gain', feetText(elevationGainFt)]);
+  const spoken = [
+    avgPaceSec > 0 ? ` Pace ${formatPace(avgPaceSec)} per mile.` : '',
+    durationSec > 0 ? ` Time ${formatDuration(durationSec)}.` : '',
+    zoneName ? ` ${zoneName}.` : '',
+    elevationGainFt != null ? ` Elevation gain ${Math.round(elevationGainFt)} feet.` : '',
+  ].join('');
   const small = { fontFamily: fonts.bodyMedium, fontSize: 24 * s, lineHeight: 32 * s };
   return <View style={styles.shareCard} onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}
     accessible accessibilityRole="image"
-    accessibilityLabel={`${distance} miles. Pace ${formatPace(avgPaceSec)} per mile. Time ${formatDuration(durationSec)}.${zoneName ? ` ${zoneName}.` : ''}${title ? ` ${title}.` : ''}${shown ? ` Over a ${shown.kind}.` : ''}`}>
+    accessibilityLabel={`${distance} miles.${spoken}${title ? ` ${title}.` : ''}${shown ? ` Over a ${shown.kind}.` : ''}`}>
     {shown && <BackgroundMedia source={shown} playing={playing} onFailed={() => { setFailedUri(shown.uri); onMediaFailed?.(); }} />}
     {shown && <View style={styles.veil} pointerEvents="none" />}
     {width > 0 && <View style={[styles.shareBody, { paddingHorizontal: 72 * s, paddingTop: 62 * s, paddingBottom: 48 * s }]}>
@@ -206,8 +224,10 @@ export function PostCard({ post, mine, busy, onDelete, onShare, now, visible = t
     {background.kind !== 'none' && !mediaFailed
       ? <ShareCard media={background} playing={visible} onMediaFailed={() => setMediaFailed(true)}
         distanceMi={post.distanceMi} avgPaceSec={post.avgPaceSec} durationSec={post.durationSec} zoneName={post.zoneName}
+        elevationGainFt={post.elevationGainFt}
         title={post.title} handle={post.authorHandle} date={cardDate(post.createdAt)} points={post.routePoints} />
       : <RunStatsCard distanceMi={post.distanceMi} avgPaceSec={post.avgPaceSec} durationSec={post.durationSec} zoneName={post.zoneName}
+        elevationGainFt={post.elevationGainFt}
         title={post.title} points={post.routePoints} />}
     {!!post.caption && <Text style={styles.caption}>{post.caption}</Text>}
     {mine && <View style={styles.postFooter}>

@@ -37,6 +37,9 @@ export type Post = {
   durationSec: number;
   avgPaceSec: number;
   zoneName: string;
+  /** Whole feet climbed, when the author chose to show it; null otherwise. Pace and time are
+   * 0, and the zone empty, on a post whose author chose not to show them. */
+  elevationGainFt: number | null;
   routePoints: LatLng[];
   visibility: string;
   authorHandle: string;
@@ -54,8 +57,16 @@ export type ShareRun = {
   avgPaceSec: number;
   targetZoneName: string | null;
   inZonePct: number | null;
+  /** Whole feet climbed; null or missing when the run has no elevation. */
+  elevationGainFt?: number | null;
   points: LatLng[];
 };
+
+/** The stats a runner can put on or leave off a shared run. Distance is always shown. */
+export type ShareStat = 'pace' | 'time' | 'zone' | 'elevation';
+export type ShareStats = Record<ShareStat, boolean>;
+/** What a post showed before there was a choice. */
+export const DEFAULT_STATS: ShareStats = { pace: true, time: true, zone: true, elevation: false };
 
 const goodPoint = (p: unknown): p is LatLng => {
   const point = p as LatLng | null;
@@ -120,11 +131,49 @@ export function thinTrack(points: unknown, max = 160): LatLng[] {
   return good.filter((_, index) => index % step === 0).map((p) => ({ lat: p.lat, lng: p.lng }));
 }
 
-/** The Post record the website's composer creates. `background` is the stock photo the runner
+const feet = (value: number | null | undefined): number | null =>
+  (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null);
+
+/** The choices the composer offers for a run. Elevation gain only when the run has it. */
+export function statChoices(run: Pick<ShareRun, 'elevationGainFt'>): { id: ShareStat; label: string }[] {
+  const choices: { id: ShareStat; label: string }[] = [{ id: 'pace', label: 'Pace' }, { id: 'time', label: 'Time' }, { id: 'zone', label: 'Zone' }];
+  if (feet(run.elevationGainFt) != null) choices.push({ id: 'elevation', label: 'Elevation gain' });
+  return choices;
+}
+
+/** What the card shows for these choices, in the shape a post is read back in: 0 for a pace
+ * or time that is hidden, an empty zone, null elevation. The preview is drawn from this, so
+ * it is the post everyone else will see. */
+export function cardStats(run: ShareRun, stats: ShareStats): { avgPaceSec: number; durationSec: number; zoneName: string; elevationGainFt: number | null } {
+  return {
+    avgPaceSec: stats.pace ? run.avgPaceSec || 0 : 0,
+    durationSec: stats.time ? run.durationSec || 0 : 0,
+    zoneName: stats.zone ? run.targetZoneName || '' : '',
+    elevationGainFt: stats.elevation ? feet(run.elevationGainFt) : null,
+  };
+}
+
+/** "distance, pace, time and zone": what the post will show, for the note under the composer. */
+export function shownStatWords(run: ShareRun, stats: ShareStats): string {
+  const shown = cardStats(run, stats);
+  const words = ['distance'];
+  if (shown.avgPaceSec > 0) words.push('pace');
+  if (shown.durationSec > 0) words.push('time');
+  if (shown.zoneName) words.push('zone');
+  if (shown.elevationGainFt != null) words.push('elevation gain');
+  return words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
+/** The Post record the website's composer creates. `stats` is what the runner chose to show:
+ * a stat that is off is left out of the record altogether, so no reader of the post, in the
+ * app or on the website, is ever sent it. Elevation gain is in the record only when it is on
+ * and the run has it. Left out, `stats` is the website's post: pace, time and zone. `background` is the stock photo the runner
  * chose or the file the server has just stored for them; left out, the post has none. Of the
  * media, the record carries its kind and its address and nothing else. */
-export function buildPost(input: { run: ShareRun; caption: string; audience: Audience; profile: SocialProfile; background?: Background }): Record<string, unknown> {
+export function buildPost(input: { run: ShareRun; caption: string; audience: Audience; profile: SocialProfile; background?: Background; stats?: ShareStats }): Record<string, unknown> {
   const { run, profile, audience } = input;
+  const stats = input.stats ?? DEFAULT_STATS;
+  const elevation = stats.elevation ? feet(run.elevationGainFt) : null;
   if (!AUDIENCES.some((choice) => choice.id === audience)) throw new Error('Pick an audience for the post: Public, Friends or Only me.');
   const background = input.background ?? NO_BACKGROUND;
   const none = background.type === 'none';
@@ -136,10 +185,10 @@ export function buildPost(input: { run: ShareRun; caption: string; audience: Aud
     title: run.routeName || 'Free run',
     caption: input.caption.trim(),
     distance_mi: run.distanceMi || 0,
-    duration_sec: run.durationSec || 0,
-    avg_pace_sec: run.avgPaceSec || 0,
-    zone_name: run.targetZoneName || '',
-    in_zone_pct: run.inZonePct || 0,
+    ...(stats.time ? { duration_sec: run.durationSec || 0 } : {}),
+    ...(stats.pace ? { avg_pace_sec: run.avgPaceSec || 0 } : {}),
+    ...(stats.zone ? { zone_name: run.targetZoneName || '', in_zone_pct: run.inZonePct || 0 } : {}),
+    ...(elevation != null ? { elevation_gain_ft: elevation } : {}),
     route_points: thinTrack(run.points),
     background_type: none ? 'none' : background.type,
     background_url: none ? '' : background.url,
@@ -155,9 +204,10 @@ export function visiblePosts<T extends { kind?: unknown }>(posts: T[] | null | u
   return (posts ?? []).filter((post) => post.kind !== 'workout');
 }
 
-export function postText(post: { distanceMi: number; zoneName: string }): string {
+export function postText(post: { distanceMi: number; zoneName: string; elevationGainFt?: number | null }): string {
   const bits = [`${(Number(post.distanceMi) || 0).toFixed(2)} mi`];
   if (post.zoneName) bits.push(post.zoneName);
+  if (feet(post.elevationGainFt) != null) bits.push(`${feet(post.elevationGainFt)} ft gain`);
   return `${bits.join(' · ')} — logged on VantraRun`;
 }
 

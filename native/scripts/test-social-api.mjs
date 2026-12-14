@@ -96,10 +96,22 @@ await test('the feed is the website\'s request: socialFeed with an empty body; w
   const posts = await api.loadFeed('tok');
   assert.deepEqual([last().method, last().url, last().body, last().headers.Authorization], ['POST', `${BASE}/api/functions/socialFeed`, {}, 'Bearer tok']);
   assert.deepEqual(posts, [{ id: 'post1', ownerId: 'u2', createdAt: '2026-11-27T10:00:00.000Z', kind: 'run', title: 'Loop', caption: 'Easy',
-    distanceMi: 3.1, durationSec: 1800, avgPaceSec: 580, zoneName: 'Zone 2', routePoints: [pt(42, -71), pt(42.01, -71)],
+    distanceMi: 3.1, durationSec: 1800, avgPaceSec: 580, zoneName: 'Zone 2', elevationGainFt: null, routePoints: [pt(42, -71), pt(42.01, -71)],
     visibility: 'friends', authorHandle: 'ben', authorName: 'Ben', backgroundType: 'none', backgroundUrl: '' }]);
   reset(() => 'offline');
   await assert.rejects(api.loadFeed('tok'), (e) => e.status === 0 && /Can't reach VantraRun/.test(e.message));
+});
+
+await test('a post shows the stats its author chose: hidden ones are absent, elevation is read when there', async () => {
+  reset(() => ({ status: 200, data: { posts: [
+    postRow({ id: 'a', avg_pace_sec: null, duration_sec: null, zone_name: null, in_zone_pct: null, elevation_gain_ft: 312 }),
+    postRow({ id: 'b', elevation_gain_ft: 0 }),
+    postRow({ id: 'c', elevation_gain_ft: -5 }),
+    postRow({ id: 'd', elevation_gain_ft: 'tall' }),
+  ] } }));
+  const posts = await api.loadFeed('tok');
+  assert.deepEqual(posts.map((p) => p.elevationGainFt), [312, 0, null, null]);
+  assert.deepEqual([posts[0].avgPaceSec, posts[0].durationSec, posts[0].zoneName, posts[0].distanceMi], [0, 0, '', 3.1]);
 });
 
 await test('a post\'s background is read as the server stores it; an unknown kind is none', async () => {

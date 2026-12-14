@@ -189,7 +189,8 @@ test('the owner sees the runner listed with an invite code, and a runner cannot 
 
 test('signing out closes the app, and signing back in reopens it', async () => {
   await page.goto('/settings');
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  // The one on the Settings page itself; the sidebar has its own (next test).
+  await page.getByRole('main').getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login/);
   await page.goto('/');
   await expect(page).toHaveURL(/\/login/);
@@ -198,6 +199,19 @@ test('signing out closes the app, and signing back in reopens it', async () => {
   await expectSignedIn(page);
   // Consent was already given, so it is not asked again.
   await expect(page.getByRole('heading', { name: 'Your training data, in your hands' })).toHaveCount(0);
+});
+
+test('the Sign out button in the sidebar signs out too', async () => {
+  await page.goto('/');
+  // Under "Start a run", at the bottom of the sidebar.
+  const sidebar = page.getByRole('complementary');
+  await expect(sidebar.getByRole('link', { name: 'Start a run' })).toBeVisible();
+  await sidebar.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await page.goto('/routes');
+  await expect(page).toHaveURL(/\/login/);
+  // Not signed back in: nothing after this uses the page, and the server allows only
+  // ten sign-ins per address in fifteen minutes, which the later files need.
 });
 
 test('the runner screens raised no errors', async () => {

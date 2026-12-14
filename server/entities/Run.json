@@ -118,6 +118,14 @@
       "type": "number",
       "description": "Percent of the run spent inside the target heart-rate zone"
     },
+    "elevation_gain_ft": {
+      "type": "number",
+      "description": "Feet climbed, from the phone's altitude readings. Not set when it was not measured"
+    },
+    "elevation_loss_ft": {
+      "type": "number",
+      "description": "Feet descended. Not set when it was not measured"
+    },
     "hr_device": {
       "type": "string",
       "description": "Name of the paired heart-rate monitor"
