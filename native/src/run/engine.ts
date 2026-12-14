@@ -5,6 +5,7 @@
  */
 import { initialMetricCueState, stepMetricCue, START_GRACE_MS, type Cue, type MetricCueState, type Side } from './cues';
 import { initialNavState, stepNav, type Maneuver, type NavState, type NextTurn } from './directions';
+import { addAltitude, breakElevation, emptyElevation, type Elevation } from './elevation';
 import type { LatLng } from './geo';
 import { addFix, breakTrack, emptyTrack, rollingPaceSec, type Fix, type Track } from './tracker';
 import { hrBounds, hrStatus as judgeHr, paceStatus as judgePace, type HrStatus, type PaceStatus, type Zone } from './zones';
@@ -29,6 +30,8 @@ export type RunState = {
   movingMs: number;
   lastClock: number;
   track: Track;
+  /** Climb and descent so far. Missing on a checkpoint written before elevation was recorded. */
+  elevation?: Elevation;
   hrSamples: { t: number; bpm: number }[];
   hr: { min: number | null; max: number | null; sum: number; count: number; device: string | null };
   pace: number | null;
@@ -56,6 +59,7 @@ export function startRun(config: RunConfig, nowMs: number, mute: Mute = { pace: 
     movingMs: 0,
     lastClock: nowMs,
     track: emptyTrack(),
+    elevation: emptyElevation(),
     hrSamples: [],
     hr: { min: null, max: null, sum: 0, count: 0, device: null },
     pace: null,
@@ -74,11 +78,15 @@ export function onFix(state: RunState, fix: Fix): { state: RunState; cues: Cue[]
   if (state.status !== 'running') return { state, cues: [] };
   const movingSec = Math.max(0, state.movingMs + (fix.t - state.lastClock)) / 1000;
   const track = addFix(state.track, fix, movingSec);
-  if (track === state.track) return { state, cues: [] };
+  // Altitude is read from every fix, also one that added no distance: height is measured
+  // on its own, with its own accuracy check.
+  const before = state.elevation ?? emptyElevation();
+  const elevation = addAltitude(before, fix.altitude, fix.altitudeAccuracy);
+  if (track === state.track) return { state: elevation === before ? state : { ...state, elevation }, cues: [] };
   const route = state.config.route;
-  if (!route || route.path.length < 2) return { state: { ...state, track }, cues: [] };
+  if (!route || route.path.length < 2) return { state: { ...state, track, elevation }, cues: [] };
   const out = stepNav(state.nav, { path: route.path, maneuvers: route.maneuvers, position: fix, nowMs: fix.t });
-  return { state: { ...state, track, nav: out.nav, next: out.next }, cues: out.cues };
+  return { state: { ...state, track, elevation, nav: out.nav, next: out.next }, cues: out.cues };
 }
 
 export function onHeartRate(state: RunState, bpm: number, tMs: number, device?: string): RunState {
@@ -153,6 +161,7 @@ export function pauseRun(state: RunState, nowMs: number): RunState {
     movingMs: state.movingMs + Math.max(0, nowMs - state.lastClock),
     lastClock: nowMs,
     track: breakTrack(state.track),
+    ...(state.elevation ? { elevation: breakElevation(state.elevation) } : {}),
     pace: null,
     paceStatus: 'unknown',
     // the debounce and reminder clocks do not run across a pause

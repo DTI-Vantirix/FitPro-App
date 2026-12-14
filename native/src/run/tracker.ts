@@ -4,8 +4,18 @@
  */
 import { METERS_PER_MILE, metersBetween, validLatLng } from './geo';
 
-/** `speed` is the phone's own estimate in metres per second, when it gives one. */
-export type Fix = { lat: number; lng: number; t: number; accuracy: number | null; speed?: number | null };
+/** `speed` is the phone's own estimate in metres per second, when it gives one. `altitude`
+ * is metres above sea level and `altitudeAccuracy` how far out the phone thinks it may be;
+ * they feed the run's elevation gain (elevation.ts) and are never stored with a point. */
+export type Fix = {
+  lat: number;
+  lng: number;
+  t: number;
+  accuracy: number | null;
+  speed?: number | null;
+  altitude?: number | null;
+  altitudeAccuracy?: number | null;
+};
 /** An accepted fix. `m` is metres run up to it; `seg` marks the first point after a pause. */
 export type TrackPoint = { lat: number; lng: number; t: number; m: number; seg?: true };
 export type Split = { mile: number; pace_sec: number };

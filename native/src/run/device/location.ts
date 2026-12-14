@@ -21,6 +21,8 @@ TaskManager.defineTask(RUN_LOCATION_TASK, async (body: TaskBody) => {
       t: location.timestamp,
       accuracy: location.coords.accuracy ?? null,
       speed: location.coords.speed ?? null,
+      altitude: location.coords.altitude ?? null,
+      altitudeAccuracy: location.coords.altitudeAccuracy ?? null,
     });
   }
 });

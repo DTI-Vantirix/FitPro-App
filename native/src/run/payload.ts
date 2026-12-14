@@ -2,6 +2,7 @@
  * The payload holds only fields documented in docs/native-contract.md for
  * `source: "fitpro"`. Server-computed values (average pace) are never sent.
  */
+import { elevationFeet } from './elevation';
 import { METERS_PER_MILE, thinPoints, type LatLng } from './geo';
 import type { RunMode, RunState } from './engine';
 import type { Split } from './tracker';
@@ -28,6 +29,10 @@ export type RunSummary = {
   hrInZonePct: number | null;
   zone: { name: string; fast_sec: number; slow_sec: number; hrMin: number | null; hrMax: number | null };
   points: LatLng[];
+  /** Whole feet climbed and descended; null when the phone had no usable altitude. Missing
+   * on a run stored before elevation was recorded, which reads the same as null. */
+  elevationGainFt?: number | null;
+  elevationLossFt?: number | null;
 };
 
 const pct = (inside: number, known: number) => (known > 0 ? Math.max(0, Math.min(100, Math.round((100 * inside) / known))) : null);
@@ -37,6 +42,7 @@ export function summarize(state: RunState): RunSummary {
   const distanceMi = Number((track.meters / METERS_PER_MILE).toFixed(3));
   const durationSec = Math.round(state.movingMs / 1000);
   const bounds = hrBounds(config.zone, config.hrMax);
+  const elevation = elevationFeet(state.elevation);
   const points = thinPoints(track.points, MAX_UPLOAD_POINTS)
     .map((point) => ({ lat: Number(point.lat.toFixed(6)), lng: Number(point.lng.toFixed(6)) }));
   return {
@@ -63,9 +69,13 @@ export function summarize(state: RunState): RunSummary {
       hrMax: bounds?.max ?? null,
     },
     points,
+    elevationGainFt: elevation?.gainFt ?? null,
+    elevationLossFt: elevation?.lossFt ?? null,
   };
 }
 
+export const MAX_ELEVATION_FT = 100000;
+const feetOk = (n: number | null | undefined): n is number => n != null && Number.isFinite(n) && n >= 0 && n <= MAX_ELEVATION_FT;
 const bpmOk = (n: number | null | undefined): n is number => n != null && Number.isFinite(n) && n >= 20 && n <= 260;
 
 /** The ingestActivity body, or null when the run is too short for the server to accept. */
@@ -94,5 +104,8 @@ export function buildRunPayload(summary: RunSummary): Record<string, unknown> | 
     ...(summary.paceInZonePct != null ? { in_zone_pct: summary.paceInZonePct } : {}),
     ...(hr && summary.hrInZonePct != null ? { hr_in_zone_pct: summary.hrInZonePct } : {}),
     ...(bpmOk(zone.hrMin) && bpmOk(zone.hrMax) ? { hr_target_min: zone.hrMin, hr_target_max: zone.hrMax } : {}),
+    // Left out when it was not measured: the server keeps "not measured" apart from a flat 0.
+    ...(feetOk(summary.elevationGainFt) ? { elevation_gain_ft: Math.round(summary.elevationGainFt) } : {}),
+    ...(feetOk(summary.elevationLossFt) ? { elevation_loss_ft: Math.round(summary.elevationLossFt) } : {}),
   };
 }

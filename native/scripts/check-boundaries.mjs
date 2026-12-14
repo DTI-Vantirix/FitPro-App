@@ -121,7 +121,7 @@ for (const file of [...runFiles, ...sourceFiles(join(native, 'src/social')), ...
   assert(!/HealthKit|health-connect|react-native-healthkit/.test(text) || !file.includes(`${sep}run${sep}`), `${file}: the run code must not request health permissions.`);
 }
 // The run logic is plain TypeScript: no React, React Native or Expo, so it is unit-tested as is.
-const PURE = ['zones', 'geo', 'tracker', 'cues', 'directions', 'engine', 'payload', 'format', 'queue', 'hr-parse', 'controller', 'route-draft', 'dashboard', 'analytics'];
+const PURE = ['zones', 'geo', 'elevation', 'tracker', 'cues', 'directions', 'engine', 'payload', 'format', 'queue', 'hr-parse', 'controller', 'route-draft', 'dashboard', 'analytics'];
 for (const name of PURE) {
   const text = readFileSync(join(native, `src/run/${name}.ts`), 'utf8');
   for (const [, spec] of text.matchAll(importPattern)) assert(spec.startsWith('./'), `src/run/${name}.ts must stay pure but imports ${spec}.`);
