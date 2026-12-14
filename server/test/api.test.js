@@ -1743,9 +1743,10 @@ describe('friend requests cannot be forced', () => {
     assert.equal((await call('PUT', `/api/entities/Post/${publicPost.data.id}`, { token: dan.token, body: { elevation_gain_ft: 9000 } })).status, 403);
 
     // A friend sees the friends post in the feed, elevation included.
-    const link = await connect(dan, cara);
+    // Cara's account is public by now, so a request that asks to be accepted is.
+    const link = await connect(dan, cara, 'accepted');
     assert.equal(link.data.status, 'accepted');
-    const feed = (await call('POST', '/api/functions/socialFeed', { token: dan.token, body: {} })).data.posts;
+    const feed =(await call('POST', '/api/functions/socialFeed', { token: dan.token, body: {} })).data.posts;
     const seen = feed.find((p) => p.title === 'cara hill run');
     assert.ok(seen, 'the friends post is in a friend\'s feed');
     assert.equal(seen.elevation_gain_ft, 312);
