@@ -210,9 +210,8 @@ test('the Sign out button in the sidebar signs out too', async () => {
   await expect(page).toHaveURL(/\/login/);
   await page.goto('/routes');
   await expect(page).toHaveURL(/\/login/);
-
-  await signIn(page, RUNNER);
-  await expectSignedIn(page);
+  // Not signed back in: nothing after this uses the page, and the server allows only
+  // ten sign-ins per address in fifteen minutes, which the later files need.
 });
 
 test('the runner screens raised no errors', async () => {
