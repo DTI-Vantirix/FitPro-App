@@ -71,3 +71,33 @@ export function thinPoints<T>(points: T[], max: number): T[] {
   for (let i = 0; i < max; i += 1) out.push(points[Math.round(i * step)]);
   return out;
 }
+
+export type MileMarker = LatLng & { mile: number };
+
+/** Where each whole mile of a run was reached along its recorded line. The stored line is
+ * thinned, so it measures a little shorter than the run: positions are scaled by recorded
+ * distance over line length, which keeps marker N at the run's Nth mile. */
+export function mileMarkers(points: LatLng[], distanceMi: number): MileMarker[] {
+  const path = points.filter(validLatLng);
+  const lineMeters = pathLengthMeters(path);
+  if (!Number.isFinite(distanceMi) || distanceMi < 1 || !(lineMeters > 0)) return [];
+  const miles = Math.min(500, Math.floor(distanceMi + 1e-6));
+  /** Metres of line per recorded mile. */
+  const perMile = lineMeters / distanceMi;
+  const markers: MileMarker[] = [];
+  let walked = 0;
+  let index = 1;
+  for (let mile = 1; mile <= miles; mile += 1) {
+    const target = Math.min(lineMeters, mile * perMile);
+    while (index < path.length - 1 && walked + metersBetween(path[index - 1], path[index]) < target) {
+      walked += metersBetween(path[index - 1], path[index]);
+      index += 1;
+    }
+    const a = path[index - 1];
+    const b = path[index];
+    const step = metersBetween(a, b);
+    const t = step > 0 ? Math.max(0, Math.min(1, (target - walked) / step)) : 0;
+    markers.push({ mile, lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t });
+  }
+  return markers;
+}

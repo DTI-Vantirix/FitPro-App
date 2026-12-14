@@ -6,7 +6,7 @@ import { runStore } from '../src/run/device/run-files';
 import { formatDuration, formatMiles } from '../src/run/format';
 import { retryRun, type StoredRun } from '../src/run/queue';
 import { flushRuns } from '../src/run/runtime';
-import { RunMap } from '../src/run/ui/RunMap';
+import { SummaryMap } from '../src/run/ui/RunMap';
 import { Brand, Gated, Loading, Note, Panel, Screen, styles as shared } from '../src/run/ui/Screen';
 import { useRunAccount, useWaitingRuns } from '../src/run/use-run';
 import { formatPace } from '../src/run/zones';
@@ -103,7 +103,7 @@ function RunSummary() {
           </View>)}
     </Panel>
 
-    {hasMap && <View style={styles.map}><RunMap live={false} track={s.points} /></View>}
+    {hasMap && <SummaryMap track={s.points} distanceMi={s.distanceMi} />}
 
     <Panel>
       <Heading size={16}>Saving</Heading>
@@ -136,7 +136,6 @@ const styles = StyleSheet.create({
   distance: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 6 },
   distanceUnit: { fontSize: 13 },
   split: { ...stat(20) },
-  map: { height: 240, marginBottom: 14 },
 });
 
 export default function RunSummaryScreen() {
