@@ -39,6 +39,10 @@
     "in_zone_pct": {
       "type": "number"
     },
+    "elevation_gain_ft": {
+      "type": "number",
+      "description": "Feet climbed on the run, when the author chose to show it"
+    },
     "volume_lb": {
       "type": "number"
     },

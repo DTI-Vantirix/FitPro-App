@@ -7,7 +7,7 @@ import { listRunsToShare } from '../src/run/api';
 import { Brand, Gated, Loading, Note, Screen } from '../src/run/ui/Screen';
 import { useRunAccount } from '../src/run/use-run';
 import { createPost, uploadMedia } from '../src/social/api';
-import { AUDIENCES, buildPost, defaultAudience, postLink, postText, thinTrack, type Audience, type Post, type ShareRun } from '../src/social/logic';
+import { AUDIENCES, DEFAULT_STATS, buildPost, cardStats, defaultAudience, postLink, postText, shownStatWords, statChoices, thinTrack, type Audience, type Post, type ShareRun, type ShareStats } from '../src/social/logic';
 import { NO_BACKGROUND, STOCK_BACKGROUNDS, backgroundOf, cardDate, mediaUrl, stockBackground, uploadedBackground, type Background, type PickedMedia } from '../src/social/media';
 import { canTakePhoto, chooseFromLibrary, takePhoto, type PickResult } from '../src/social/media-picker';
 import type { MediaSource } from '../src/social/ui/Media';
@@ -49,6 +49,8 @@ function ShareRunScreenBody() {
   // Null until the runner picks: then the default follows their account (friends, or public for a public account).
   const [picked, setPicked] = useState<Audience | null>(null);
   const [choice, setChoice] = useState<Choice>({ kind: 'none' });
+  // Which stats the card shows. Distance always does; the rest start as a post has always had them.
+  const [stats, setStats] = useState<ShareStats>(DEFAULT_STATS);
   const [picking, setPicking] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
@@ -131,7 +133,7 @@ function ShareRunScreenBody() {
         background = stored.current.background;
         setUploading(null);
       }
-      setCreated(await createPost(me.token, buildPost({ run: selected, caption, audience, profile: me.profile, background })));
+      setCreated(await createPost(me.token, buildPost({ run: selected, caption, audience, profile: me.profile, background, stats })));
     } catch (cause) {
       // The caption, the run, the audience and the chosen file all stay as they are.
       setError(`The run was not posted. ${words(cause)}`);
@@ -165,13 +167,13 @@ function ShareRunScreenBody() {
         {madeBackground && madeBackground.kind !== 'none'
           ? <View style={local.card}>
             <ShareCard media={madeBackground} distanceMi={created.distanceMi} avgPaceSec={created.avgPaceSec} durationSec={created.durationSec}
-              zoneName={created.zoneName} title={created.title} handle={created.authorHandle} date={cardDate(created.createdAt)} points={created.routePoints} />
+              zoneName={created.zoneName} elevationGainFt={created.elevationGainFt} title={created.title} handle={created.authorHandle} date={cardDate(created.createdAt)} points={created.routePoints} />
           </View>
           : <RunStatsCard distanceMi={created.distanceMi} avgPaceSec={created.avgPaceSec} durationSec={created.durationSec} zoneName={created.zoneName}
-            title={created.title} points={created.routePoints} />}
+            elevationGainFt={created.elevationGainFt} title={created.title} points={created.routePoints} />}
         <Action label="Go to the feed" onPress={() => router.replace('/feed')} />
         <Action label="Send it somewhere else…" icon="share-2" secondary onPress={() => shareOut(created)} />
-        <Note>"Send it somewhere else" opens your phone's share sheet with the distance, the zone and a link. Only you decide where it goes.</Note>
+        <Note>"Send it somewhere else" opens your phone's share sheet with the distance and a link, plus the zone and the elevation gain when the post shows them. Only you decide where it goes.</Note>
       </>
       : <>
         {runs.length === 0 && !error && <Notice>Nothing logged yet — record a run first.</Notice>}
@@ -195,9 +197,17 @@ function ShareRunScreenBody() {
             <ShareCard media={preview} onMediaFailed={() => setMediaError(choice.kind === 'stock'
               ? 'That background could not be loaded. Check your connection, or post without it.'
               : 'That file could not be shown on this phone. It may still post, but pick another one to be sure.')}
-              distanceMi={selected.distanceMi} avgPaceSec={selected.avgPaceSec} durationSec={selected.durationSec}
-              zoneName={selected.targetZoneName ?? ''} title={selected.routeName || 'Free run'} handle={me?.profile.handle ?? ''}
+              distanceMi={selected.distanceMi} {...cardStats(selected, stats)} title={selected.routeName || 'Free run'} handle={me?.profile.handle ?? ''}
               date={cardDate(selected.startedAt ?? new Date().toISOString())} points={track} />
+          </View>
+
+          <Heading size={16}>Stats on the card</Heading>
+          <View style={local.group}>
+            <PillRow>
+              {statChoices(selected).map((option) => <Pill key={option.id} label={option.label} icon={stats[option.id] ? 'check' : undefined} selected={stats[option.id]}
+                disabled={posting} onPress={() => setStats((current) => ({ ...current, [option.id]: !current[option.id] }))} />)}
+            </PillRow>
+            <Text style={type.small}>Tap a stat to show or hide it. Distance always shows. What you hide is left out of the post for everyone.</Text>
           </View>
 
           <Heading size={16}>Background</Heading>
@@ -239,7 +249,7 @@ function ShareRunScreenBody() {
             icon="upload" busy={posting} disabled={!me || picking} onPress={() => { void post(); }} />
           {uploading !== null && <Action label="Cancel the upload" variant="ghost" onPress={() => cancel.current?.abort()} />}
           <Note>
-            The post shows this run's distance, pace, time and zone{track.length >= 2 ? ', and the line of its route, including where it starts and ends' : ''}{choice.kind === 'none' ? '' : ', over the background you chose'}, to the audience above and no one else.
+            The post shows this run's {shownStatWords(selected, stats)}{track.length >= 2 ? ', and the line of its route, including where it starts and ends' : ''}{choice.kind === 'none' ? '' : ', over the background you chose'}, to the audience above and no one else.
           </Note>
         </>}
       </>}

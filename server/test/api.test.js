@@ -1491,6 +1491,67 @@ describe('runs recorded by FitPro', () => {
     assert.equal(junk.data.action, 'created', JSON.stringify(junk.data));
   });
 
+  test('a FitPro run stores its elevation gain and loss, in whole feet', async () => {
+    const res = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-1', started_at: '2026-10-01T12:00:00Z',
+      elevation_gain_ft: 312.4, elevation_loss_ft: '298.6',
+    });
+    assert.equal(res.data.action, 'created', JSON.stringify(res.data));
+    const run = await stored(alice, res.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft, run.elevation_loss_ft], [312, 299]);
+    // A flat run is a real measurement: zero is stored as zero.
+    const flat = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-2', started_at: '2026-10-02T12:00:00Z',
+      elevation_gain_ft: 0, elevation_loss_ft: 0,
+    });
+    const flatRun = await stored(alice, flat.data.run_id);
+    assert.deepEqual([flatRun.elevation_gain_ft, flatRun.elevation_loss_ft], [0, 0]);
+  });
+
+  test('a FitPro run without elevation has none, never zero', async () => {
+    const res = await ingest(alice, { ...liveRun, external_id: 'fp-run-elev-3', started_at: '2026-10-03T12:00:00Z' });
+    assert.equal(res.data.action, 'created', JSON.stringify(res.data));
+    const run = await stored(alice, res.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft ?? null, run.elevation_loss_ft ?? null], [null, null]);
+    // A retry that leaves the fields out keeps what an earlier upload stored.
+    const first = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-4', started_at: '2026-10-04T12:00:00Z', elevation_gain_ft: 80, elevation_loss_ft: 75,
+    });
+    const again = await ingest(alice, { ...liveRun, external_id: 'fp-run-elev-4', started_at: '2026-10-04T12:00:00Z' });
+    assert.equal(again.data.action, 'updated');
+    assert.equal((await stored(alice, first.data.run_id)).elevation_gain_ft, 80);
+  });
+
+  test('elevation that makes no sense is dropped, never rejected', async () => {
+    const bad = [-1, 100001, 'lots', Infinity, null, true, {}];
+    for (const [index, value] of bad.entries()) {
+      const res = await ingest(alice, {
+        ...liveRun, external_id: `fp-run-elev-bad-${index}`, started_at: `2026-10-${10 + index}T12:00:00Z`,
+        elevation_gain_ft: value, elevation_loss_ft: 40,
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.data));
+      const run = await stored(alice, res.data.run_id);
+      assert.equal(run.elevation_gain_ft ?? null, null, `gain ${JSON.stringify(value)}`);
+      // Each value is judged on its own.
+      assert.equal(run.elevation_loss_ft, 40);
+    }
+    const edge = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-edge', started_at: '2026-10-20T12:00:00Z', elevation_gain_ft: 100000, elevation_loss_ft: 100000.6,
+    });
+    const run = await stored(alice, edge.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft, run.elevation_loss_ft ?? null], [100000, null]);
+  });
+
+  test('elevation is taken from FitPro runs only', async () => {
+    const res = await ingest(alice, {
+      kind: 'run', source: 'apple', external_id: 'HK-ELEV-1',
+      distance_mi: 2, duration_sec: 1200, started_at: '2026-09-01T12:00:00Z', elevation_gain_ft: 500, elevation_loss_ft: 500,
+    });
+    assert.equal(res.data.action, 'created', JSON.stringify(res.data));
+    const run = await stored(alice, res.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft ?? null, run.elevation_loss_ft ?? null], [null, null]);
+  });
+
   test("the watch's copy of a FitPro run is skipped", async () => {
     const res = await ingest(alice, {
       kind: 'run', source: 'apple', external_id: 'HK-DUP-1',
@@ -1658,6 +1719,41 @@ describe('friend requests cannot be forced', () => {
     } else {
       assert.ok(bulk.status >= 400);
     }
+  });
+
+  test('a post can carry elevation gain and leave other stats out, and reaches only its audience', async () => {
+    // The app lets the runner choose the stats: here elevation is shown, pace and time are not.
+    const shared = { kind: 'run', distance_mi: 5.02, zone_name: 'Zone 2', elevation_gain_ft: 312 };
+    const friendsPost = await call('POST', '/api/entities/Post', { token: cara.token, body: { ...shared, title: 'cara hill run', visibility: 'friends' } });
+    assert.equal(friendsPost.status, 201, JSON.stringify(friendsPost.data));
+    assert.equal(friendsPost.data.elevation_gain_ft, 312);
+    assert.equal(friendsPost.data.avg_pace_sec ?? null, null);
+    assert.equal(friendsPost.data.duration_sec ?? null, null);
+    const publicPost = await call('POST', '/api/entities/Post', { token: cara.token, body: { ...shared, title: 'cara public hill run', visibility: 'public', elevation_gain_ft: 85 } });
+    assert.equal(publicPost.status, 201, JSON.stringify(publicPost.data));
+    const notNumber = await call('POST', '/api/entities/Post', { token: cara.token, body: { ...shared, title: 'bad', elevation_gain_ft: 'tall' } });
+    assert.equal(notNumber.status, 400);
+
+    // Someone who is not a friend: the public post with its elevation, and nothing of the friends one.
+    const open = await call('POST', '/api/entities/Post/query', { token: dan.token, body: { q: { created_by_id: cara.user.id } } });
+    assert.deepEqual(open.data.items.map((p) => [p.title, p.elevation_gain_ft]), [['cara public hill run', 85]]);
+    assert.equal((await call('GET', `/api/entities/Post/${friendsPost.data.id}`, { token: dan.token })).status, 404);
+    assert.ok(!(await feedTitles(dan)).includes('cara hill run'));
+    // Nobody but the author can change what a post shows.
+    assert.equal((await call('PUT', `/api/entities/Post/${publicPost.data.id}`, { token: dan.token, body: { elevation_gain_ft: 9000 } })).status, 403);
+
+    // A friend sees the friends post in the feed, elevation included.
+    // Cara's account is public by now, so a request that asks to be accepted is.
+    const link = await connect(dan, cara, 'accepted');
+    assert.equal(link.data.status, 'accepted');
+    const feed =(await call('POST', '/api/functions/socialFeed', { token: dan.token, body: {} })).data.posts;
+    const seen = feed.find((p) => p.title === 'cara hill run');
+    assert.ok(seen, 'the friends post is in a friend\'s feed');
+    assert.equal(seen.elevation_gain_ft, 312);
+    assert.equal(seen.avg_pace_sec ?? null, null);
+    assert.equal((await call('GET', `/api/entities/Post/${friendsPost.data.id}`, { token: dan.token })).status, 404, 'the entity route still serves public posts and your own only');
+    await call('DELETE', '/api/entities/Connection/' + link.data.id, { token: dan.token });
+    assert.ok(!(await feedTitles(dan)).includes('cara hill run'));
   });
 });
 

@@ -85,9 +85,9 @@ export function latestOnly() {
   };
 }
 
-/** A map window that shows the whole line with a margin, for the small preview on a route card. */
-export function previewRegion(path: LatLng[]): MapRegion | null {
-  const usable = path.filter(validLatLng);
+/** The smallest window holding every usable point, widened by `margin` and never smaller than `minDelta`. */
+function regionAround(points: LatLng[], margin: number, minDelta: number): MapRegion | null {
+  const usable = points.filter(validLatLng);
   if (!usable.length) return null;
   let minLat = usable[0].lat;
   let maxLat = usable[0].lat;
@@ -102,7 +102,18 @@ export function previewRegion(path: LatLng[]): MapRegion | null {
   return {
     latitude: (minLat + maxLat) / 2,
     longitude: (minLng + maxLng) / 2,
-    latitudeDelta: Math.max((maxLat - minLat) * 1.5, 0.004),
-    longitudeDelta: Math.max((maxLng - minLng) * 1.5, 0.004),
+    latitudeDelta: Math.max((maxLat - minLat) * margin, minDelta),
+    longitudeDelta: Math.max((maxLng - minLng) * margin, minDelta),
   };
+}
+
+/** A map window that shows the whole line with a margin, for the small preview on a route card. */
+export function previewRegion(path: LatLng[]): MapRegion | null {
+  return regionAround(path, 1.5, 0.004);
+}
+
+/** The window a finished run's map opens on: the planned route and the whole recorded line,
+ * with a margin. The map starts here, so the line is on screen without any later fitting. */
+export function summaryRegion(route: LatLng[], track: LatLng[]): MapRegion | null {
+  return regionAround([...route, ...track], 1.3, 0.003);
 }

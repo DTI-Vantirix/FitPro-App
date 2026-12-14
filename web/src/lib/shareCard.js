@@ -96,14 +96,34 @@ function drawRoute(ctx, points, box) {
   return true;
 }
 
-function column(ctx, x, label, value) {
+function column(ctx, x, label, value, maxWidth) {
   ctx.textAlign = 'left';
   ctx.fillStyle = STEEL;
   ctx.font = `500 22px ${MONO}`;
   ctx.fillText(label, x, 1120);
   ctx.fillStyle = CHALK;
-  ctx.font = `800 52px ${HEAD}`;
+  // With four columns, a value too wide for its column (a long zone name) is set smaller.
+  let size = 52;
+  ctx.font = `800 ${size}px ${HEAD}`;
+  while (maxWidth && size > 30 && ctx.measureText(value).width > maxWidth) {
+    size -= 2;
+    ctx.font = `800 ${size}px ${HEAD}`;
+  }
   ctx.fillText(value, x, 1180);
+}
+
+// The stats under the distance. The website's own posts have pace, time and zone; a post
+// made in the app has only the ones its author chose, and may add elevation gain. A stat
+// the post does not carry gets no column: a hidden zone and a run that had no zone look
+// the same in the record, so neither draws a "ZONE —" column.
+export function cardColumns(card) {
+  const columns = [];
+  const gain = typeof card.elevation_gain_ft === 'number' && card.elevation_gain_ft >= 0;
+  if (card.avg_pace_sec > 0) columns.push(['PACE', formatPace(card.avg_pace_sec)]);
+  if (card.duration_sec > 0) columns.push(['TIME', formatDuration(card.duration_sec)]);
+  if (card.zone_name) columns.push(['ZONE', card.zone_name]);
+  if (gain) columns.push(['GAIN', `${Math.round(card.elevation_gain_ft)} ft`]);
+  return columns;
 }
 
 export function drawCard(ctx, { card, points, media }) {
@@ -154,10 +174,11 @@ export function drawCard(ctx, { card, points, media }) {
   ctx.font = `800 56px ${HEAD}`;
   ctx.fillText(unit, 68 + width + 28, 998);
 
-  // Three columns
-  column(ctx, 72, 'PACE', `${formatPace(card.avg_pace_sec)}`);
-  column(ctx, 402, 'TIME', formatDuration(card.duration_sec || 0));
-  column(ctx, 732, 'ZONE', card.zone_name || '—');
+  // Up to four columns. Three or fewer sit where the three always sat (72, 402, 732).
+  const columns = cardColumns(card);
+  const wide = columns.length > 3;
+  const step = wide ? (W - 144) / columns.length : 330;
+  columns.forEach(([label, value], index) => column(ctx, 72 + index * step, label, value, wide ? step - 24 : 0));
 
   // Footer
   ctx.fillStyle = LINE;

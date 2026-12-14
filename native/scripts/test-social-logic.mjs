@@ -66,6 +66,75 @@ await test('a post: missing values fall back as on the website', () => {
     ['Free run', '', 0, [], 'ana.r', 'friends']);
 });
 
+await test('stat choices: pace, time and zone are on, elevation is off and only offered when the run has it', () => {
+  assert.deepEqual(s.DEFAULT_STATS, { pace: true, time: true, zone: true, elevation: false });
+  assert.deepEqual(s.statChoices(run()).map((c) => c.id), ['pace', 'time', 'zone']);
+  assert.deepEqual(s.statChoices(run({ elevationGainFt: null })).map((c) => c.id), ['pace', 'time', 'zone']);
+  assert.deepEqual(s.statChoices(run({ elevationGainFt: 312 })).map((c) => [c.id, c.label]),
+    [['pace', 'Pace'], ['time', 'Time'], ['zone', 'Zone'], ['elevation', 'Elevation gain']]);
+  // A measured flat run can show its zero.
+  assert.deepEqual(s.statChoices(run({ elevationGainFt: 0 })).map((c) => c.id), ['pace', 'time', 'zone', 'elevation']);
+});
+
+await test('a post with the default choices is today\'s post, elevation or not', () => {
+  const base = { run: run({ elevationGainFt: 312 }), caption: '', audience: 'friends', profile: profile() };
+  const plain = s.buildPost({ ...base, run: run() });
+  assert.deepEqual(s.buildPost(base), plain);
+  assert.deepEqual(s.buildPost({ ...base, stats: s.DEFAULT_STATS }), plain);
+  assert.ok(!('elevation_gain_ft' in plain));
+});
+
+await test('a hidden stat is not in the post at all; distance always is', () => {
+  const base = { run: run({ elevationGainFt: 312.4 }), caption: '', audience: 'friends', profile: profile() };
+  const none = s.buildPost({ ...base, stats: { pace: false, time: false, zone: false, elevation: false } });
+  for (const key of ['avg_pace_sec', 'duration_sec', 'zone_name', 'in_zone_pct', 'elevation_gain_ft']) assert.ok(!(key in none), key);
+  assert.equal(none.distance_mi, 3.1);
+  const noPace = s.buildPost({ ...base, stats: { ...s.DEFAULT_STATS, pace: false } });
+  assert.ok(!('avg_pace_sec' in noPace));
+  assert.deepEqual([noPace.duration_sec, noPace.zone_name, noPace.in_zone_pct], [1800, 'Zone 2', 82]);
+  const noTime = s.buildPost({ ...base, stats: { ...s.DEFAULT_STATS, time: false } });
+  assert.ok(!('duration_sec' in noTime) && noTime.avg_pace_sec === 580.6);
+  // The zone and the share of the run spent in it go together.
+  const noZone = s.buildPost({ ...base, stats: { ...s.DEFAULT_STATS, zone: false } });
+  assert.ok(!('zone_name' in noZone) && !('in_zone_pct' in noZone));
+  const all = s.buildPost({ ...base, stats: { pace: true, time: true, zone: true, elevation: true } });
+  assert.equal(all.elevation_gain_ft, 312);
+  assert.deepEqual([all.avg_pace_sec, all.duration_sec, all.zone_name], [580.6, 1800, 'Zone 2']);
+});
+
+await test('elevation is never posted for a run that has none, whatever was ticked', () => {
+  const stats = { pace: true, time: true, zone: true, elevation: true };
+  for (const elevationGainFt of [null, undefined, NaN, -4]) {
+    const post = s.buildPost({ run: run({ elevationGainFt }), caption: '', audience: 'friends', profile: profile(), stats });
+    assert.ok(!('elevation_gain_ft' in post), String(elevationGainFt));
+  }
+  assert.equal(s.buildPost({ run: run({ elevationGainFt: 0 }), caption: '', audience: 'friends', profile: profile(), stats }).elevation_gain_ft, 0);
+});
+
+await test('the preview card shows what the post will show', () => {
+  const r = run({ elevationGainFt: 312 });
+  assert.deepEqual(s.cardStats(r, s.DEFAULT_STATS), { avgPaceSec: 580.6, durationSec: 1800, zoneName: 'Zone 2', elevationGainFt: null });
+  assert.deepEqual(s.cardStats(r, { pace: false, time: false, zone: false, elevation: true }), { avgPaceSec: 0, durationSec: 0, zoneName: '', elevationGainFt: 312 });
+  assert.deepEqual(s.cardStats(run(), { pace: true, time: true, zone: true, elevation: true }), { avgPaceSec: 580.6, durationSec: 1800, zoneName: 'Zone 2', elevationGainFt: null });
+  assert.deepEqual(s.cardStats(run({ targetZoneName: null }), s.DEFAULT_STATS).zoneName, '');
+});
+
+await test('the note under the composer names what the post shows', () => {
+  const r = run({ elevationGainFt: 312 });
+  assert.equal(s.shownStatWords(r, s.DEFAULT_STATS), 'distance, pace, time and zone');
+  assert.equal(s.shownStatWords(r, { pace: true, time: true, zone: true, elevation: true }), 'distance, pace, time, zone and elevation gain');
+  assert.equal(s.shownStatWords(r, { pace: false, time: false, zone: false, elevation: false }), 'distance');
+  assert.equal(s.shownStatWords(r, { pace: false, time: true, zone: false, elevation: false }), 'distance and time');
+  // A run with no zone or no elevation does not claim to show one.
+  assert.equal(s.shownStatWords(run({ targetZoneName: null }), { pace: true, time: true, zone: true, elevation: true }), 'distance, pace and time');
+});
+
+await test('the text sent with a shared post follows the choice too', () => {
+  assert.equal(s.postText({ distanceMi: 3.104, zoneName: '', elevationGainFt: null }), '3.10 mi — logged on VantraRun');
+  assert.equal(s.postText({ distanceMi: 3.104, zoneName: 'Zone 2', elevationGainFt: 312 }), '3.10 mi · Zone 2 · 312 ft gain — logged on VantraRun');
+  assert.equal(s.postText({ distanceMi: 3.104, zoneName: '', elevationGainFt: 0 }), '3.10 mi · 0 ft gain — logged on VantraRun');
+});
+
 await test('a post goes to the audience picked and never to an unknown one', () => {
   for (const audience of ['public', 'friends', 'private']) assert.equal(s.buildPost({ run: run(), caption: '', audience, profile: profile() }).visibility, audience);
   assert.throws(() => s.buildPost({ run: run(), caption: '', audience: 'everyone', profile: profile() }), /audience/i);

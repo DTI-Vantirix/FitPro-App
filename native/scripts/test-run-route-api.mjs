@@ -75,9 +75,9 @@ await test('server runs: the caller\'s own, newest first, read with one query an
   assert.deepEqual(last().body, { q: { created_by_id: 'u1' }, sort: '-started_at', limit: 40 });
   assert.deepEqual(runs, [
     { id: 'a', routeId: 'r1', routeName: 'Loop', distanceMi: 3.1, durationSec: 1800, avgPaceSec: 580.6, startedAt: '2026-11-20T07:00:00.000Z',
-      targetZoneName: 'Zone 2', inZonePct: 82, avgHr: 148, source: 'fitpro', externalId: 'x-1' },
+      targetZoneName: 'Zone 2', inZonePct: 82, avgHr: 148, elevationGainFt: null, source: 'fitpro', externalId: 'x-1' },
     { id: 'b', routeId: null, routeName: 'Free run', distanceMi: 5, durationSec: 3000, avgPaceSec: 600, startedAt: null,
-      targetZoneName: null, inZonePct: null, avgHr: null, source: 'garmin', externalId: null },
+      targetZoneName: null, inZonePct: null, avgHr: null, elevationGainFt: null, source: 'garmin', externalId: null },
   ]);
 });
 await test('server runs: a sensible default and ceiling on how many are asked for', async () => {
@@ -97,5 +97,39 @@ await test('server runs: a run with no start time is dated by when it was create
     { id: 'b', distance_mi: 2, duration_sec: 1200, started_at: '2026-11-20T07:00:00.000Z', created_date: '2026-11-22T09:00:00.000Z' }] } }));
   const runs = await api.listServerRuns('tok', 'u1');
   assert.deepEqual(runs.map((r) => r.startedAt), ['2026-11-21T09:00:00.000Z', '2026-11-20T07:00:00.000Z']);
+});
+await test("one run by id: asked for as the caller's own, through the same query", async () => {
+  const row = { id: 'run-1', created_by_id: 'u1', distance_mi: 3.1, duration_sec: 1800, avg_pace_sec: 581, started_at: '2026-11-20T07:00:00.000Z',
+    route_name: 'Loop', points: [{ lat: 42, lng: -71 }, { lat: 42.01, lng: -71 }], elevation_gain_ft: 120, elevation_loss_ft: 118, external_id: 'x-1' };
+  reset(() => ({ status: 200, data: { items: [row] } }));
+  const found = await api.fetchRunDetail('tok', 'u1', 'run-1');
+  assert.equal(calls.length, 1);
+  assert.deepEqual([last().method, last().url, last().headers.Authorization], ['POST', `${BASE}/api/entities/Run/query`, 'Bearer tok']);
+  assert.deepEqual(last().body, { q: { created_by_id: 'u1', id: 'run-1' }, sort: '-started_at', limit: 1 });
+  assert.equal(found.serverId, 'run-1');
+  assert.deepEqual([found.detail.routeName, found.detail.distanceMi, found.detail.elevationGainFt, found.detail.points.length, found.detail.externalId],
+    ['Loop', 3.1, 120, 2, 'x-1']);
+});
+await test('one run by id: nothing for a run that is gone, is not theirs, or is not the one asked for', async () => {
+  reset(() => ({ status: 200, data: { items: [] } }));
+  assert.equal(await api.fetchRunDetail('tok', 'u1', 'run-1'), null);
+  // A server that answered with more than it was asked for is not believed.
+  reset(() => ({ status: 200, data: { items: [{ id: 'run-1', created_by_id: 'someone-else', distance_mi: 3, duration_sec: 1800 }] } }));
+  assert.equal(await api.fetchRunDetail('tok', 'u1', 'run-1'), null);
+  reset(() => ({ status: 200, data: { items: [{ id: 'run-2', created_by_id: 'u1', distance_mi: 3, duration_sec: 1800 }] } }));
+  assert.equal(await api.fetchRunDetail('tok', 'u1', 'run-1'), null);
+  reset(() => ({ status: 200, data: { items: [] } }));
+  assert.equal(await api.fetchRunDetail('tok', 'u1', ''), null);
+  assert.equal(calls.length, 0);
+  reset(() => 'offline');
+  await assert.rejects(api.fetchRunDetail('tok', 'u1', 'run-1'), (e) => e.status === 0);
+});
+await test('server runs carry their elevation gain when they have one', async () => {
+  reset(() => ({ status: 200, data: { items: [
+    { id: 'a', distance_mi: 2, duration_sec: 1200, elevation_gain_ft: 85 },
+    { id: 'b', distance_mi: 2, duration_sec: 1200, elevation_gain_ft: 0 },
+    { id: 'c', distance_mi: 2, duration_sec: 1200 },
+    { id: 'd', distance_mi: 2, duration_sec: 1200, elevation_gain_ft: -3 }] } }));
+  assert.deepEqual((await api.listServerRuns('tok', 'u1')).map((r) => r.elevationGainFt), [85, 0, null, null]);
 });
 done('route and run-list API client');

@@ -117,10 +117,19 @@ export function externalShareUrl(id, { text, url }) {
   return null;
 }
 
+// Whole feet climbed, when the post shows it. A post made in the app carries only the
+// stats its author chose: a missing pace, time, zone or elevation is one they left off.
+export function elevationGain(post) {
+  const feet = post?.elevation_gain_ft;
+  return typeof feet === 'number' && Number.isFinite(feet) && feet >= 0 ? Math.round(feet) : null;
+}
+
 export function postText(post) {
   if (post.kind === 'run') {
     const bits = [`${Number(post.distance_mi || 0).toFixed(2)} mi`];
     if (post.zone_name) bits.push(post.zone_name);
+    const gain = elevationGain(post);
+    if (gain !== null) bits.push(`${gain} ft gain`);
     return `${bits.join(' · ')} — logged on VantraRun`;
   }
   const bits = [`${Number(post.volume_lb || 0).toLocaleString()} lb moved`];

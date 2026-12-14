@@ -67,7 +67,8 @@ export default function Home() {
       type: 'run',
       title: r.route_name || 'Run',
       date: r.started_at || r.created_date,
-      meta: `${Number(r.distance_mi || 0).toFixed(2)} mi · ${formatPace(r.avg_pace_sec)} /mi`,
+      // Elevation gain only for a run that measured it (recorded in the app).
+      meta: `${Number(r.distance_mi || 0).toFixed(2)} mi · ${formatPace(r.avg_pace_sec)} /mi${typeof r.elevation_gain_ft === 'number' ? ` · ${Math.round(r.elevation_gain_ft)} ft gain` : ''}`,
       value: formatDuration(r.duration_sec),
       unit: 'time',
     }));

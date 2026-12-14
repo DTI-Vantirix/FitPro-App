@@ -163,6 +163,24 @@ async function readRunExtras(db, user, body) {
   return extras;
 }
 
+const MAX_ELEVATION_FT = 100000;
+
+// Elevation gain and loss, worked out on the phone, for runs the app recorded. Whole
+// feet from 0 to 100000. As with the other optional fields, a value that makes no sense
+// is left out and the run is still saved; each of the two is judged on its own. A value
+// that was never sent stays unset: "not measured" is never stored as 0.
+function readElevation(body) {
+  const elevation = {};
+  for (const field of ['elevation_gain_ft', 'elevation_loss_ft']) {
+    const raw = body[field];
+    if (typeof raw !== 'number' && typeof raw !== 'string') continue;
+    if (typeof raw === 'string' && raw.trim() === '') continue;
+    const value = inRange(raw, 0, MAX_ELEVATION_FT);
+    if (value !== null) elevation[field] = value;
+  }
+  return elevation;
+}
+
 // Runs FitPro recorded itself: in the app (`fitpro`) or on the website (`live`).
 const RECORDED_BY_FITPRO = [FITPRO, 'live'];
 
@@ -234,6 +252,7 @@ async function ingestRun(db, user, body) {
   if (body.hr_device) payload.hr_device = String(body.hr_device).slice(0, 80);
   if (body.notes) payload.notes = String(body.notes).slice(0, 2000);
   Object.assign(payload, await readRunExtras(db, user, body));
+  if (source === FITPRO) Object.assign(payload, readElevation(body));
 
   if (!RECORDED_BY_FITPRO.includes(source)) {
     const original = await overlappingFitproRun(db, user, source, externalId, payload);
