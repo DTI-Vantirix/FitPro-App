@@ -1491,6 +1491,67 @@ describe('runs recorded by FitPro', () => {
     assert.equal(junk.data.action, 'created', JSON.stringify(junk.data));
   });
 
+  test('a FitPro run stores its elevation gain and loss, in whole feet', async () => {
+    const res = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-1', started_at: '2026-10-01T12:00:00Z',
+      elevation_gain_ft: 312.4, elevation_loss_ft: '298.6',
+    });
+    assert.equal(res.data.action, 'created', JSON.stringify(res.data));
+    const run = await stored(alice, res.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft, run.elevation_loss_ft], [312, 299]);
+    // A flat run is a real measurement: zero is stored as zero.
+    const flat = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-2', started_at: '2026-10-02T12:00:00Z',
+      elevation_gain_ft: 0, elevation_loss_ft: 0,
+    });
+    const flatRun = await stored(alice, flat.data.run_id);
+    assert.deepEqual([flatRun.elevation_gain_ft, flatRun.elevation_loss_ft], [0, 0]);
+  });
+
+  test('a FitPro run without elevation has none, never zero', async () => {
+    const res = await ingest(alice, { ...liveRun, external_id: 'fp-run-elev-3', started_at: '2026-10-03T12:00:00Z' });
+    assert.equal(res.data.action, 'created', JSON.stringify(res.data));
+    const run = await stored(alice, res.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft ?? null, run.elevation_loss_ft ?? null], [null, null]);
+    // A retry that leaves the fields out keeps what an earlier upload stored.
+    const first = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-4', started_at: '2026-10-04T12:00:00Z', elevation_gain_ft: 80, elevation_loss_ft: 75,
+    });
+    const again = await ingest(alice, { ...liveRun, external_id: 'fp-run-elev-4', started_at: '2026-10-04T12:00:00Z' });
+    assert.equal(again.data.action, 'updated');
+    assert.equal((await stored(alice, first.data.run_id)).elevation_gain_ft, 80);
+  });
+
+  test('elevation that makes no sense is dropped, never rejected', async () => {
+    const bad = [-1, 100001, 'lots', Infinity, null, true, {}];
+    for (const [index, value] of bad.entries()) {
+      const res = await ingest(alice, {
+        ...liveRun, external_id: `fp-run-elev-bad-${index}`, started_at: `2026-10-${10 + index}T12:00:00Z`,
+        elevation_gain_ft: value, elevation_loss_ft: 40,
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.data));
+      const run = await stored(alice, res.data.run_id);
+      assert.equal(run.elevation_gain_ft ?? null, null, `gain ${JSON.stringify(value)}`);
+      // Each value is judged on its own.
+      assert.equal(run.elevation_loss_ft, 40);
+    }
+    const edge = await ingest(alice, {
+      ...liveRun, external_id: 'fp-run-elev-edge', started_at: '2026-10-20T12:00:00Z', elevation_gain_ft: 100000, elevation_loss_ft: 100000.6,
+    });
+    const run = await stored(alice, edge.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft, run.elevation_loss_ft ?? null], [100000, null]);
+  });
+
+  test('elevation is taken from FitPro runs only', async () => {
+    const res = await ingest(alice, {
+      kind: 'run', source: 'apple', external_id: 'HK-ELEV-1',
+      distance_mi: 2, duration_sec: 1200, started_at: '2026-09-01T12:00:00Z', elevation_gain_ft: 500, elevation_loss_ft: 500,
+    });
+    assert.equal(res.data.action, 'created', JSON.stringify(res.data));
+    const run = await stored(alice, res.data.run_id);
+    assert.deepEqual([run.elevation_gain_ft ?? null, run.elevation_loss_ft ?? null], [null, null]);
+  });
+
   test("the watch's copy of a FitPro run is skipped", async () => {
     const res = await ingest(alice, {
       kind: 'run', source: 'apple', external_id: 'HK-DUP-1',

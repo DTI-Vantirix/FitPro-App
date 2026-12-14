@@ -403,6 +403,12 @@ the route, the zone the runner aimed for and the heart-rate stats:
 | `in_zone_pct` | `0..100`, rounded: share of the run inside the pace zone |
 | `hr_in_zone_pct` | `0..100`, rounded: share of the run inside the heart-rate zone |
 | `min_hr`, `hr_target_min`, `hr_target_max` | bpm `20..260`, rounded |
+| `elevation_gain_ft`, `elevation_loss_ft` | feet climbed and descended over the run, `0..100000`, rounded to whole feet. Taken only when `source` is `fitpro`; ignored for every other source |
+
+The phone works elevation out itself from the altitude of its location fixes and sends
+only these two totals. **Omit them when the run had no usable altitude: never send `0`
+for "not measured".** `0` means a measured flat run. A retry that omits them leaves the
+stored values as they are. Each of the two is checked on its own.
 
 **A value that breaks its rule is dropped, never a 400.** The phone queues runs while
 offline and retries them, so an optional field must not be able to block an upload: a
@@ -515,7 +521,9 @@ Only the fields documented above. Treat anything else in the response as opaque.
 
 ## Known gaps (ask before assuming)
 
-- Runs carry no per-point timestamps or elevation — `points` is `{lat, lng}` only.
+- Runs carry no per-point timestamps or per-point elevation: `points` is `{lat, lng}` only.
+  A run recorded by the app can carry its total climb and descent (`elevation_gain_ft`,
+  `elevation_loss_ft`, above); imported runs carry no elevation at all.
 - Splits are whole miles only (`mile` is rounded), so sub-mile splits cannot be expressed.
 - Strength sets have no RPE, rest time or set type (warmup/failure).
 - There is no delete or "unsync" endpoint. Re-syncing deletes nothing.
