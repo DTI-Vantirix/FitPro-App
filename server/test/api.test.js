@@ -1720,6 +1720,40 @@ describe('friend requests cannot be forced', () => {
       assert.ok(bulk.status >= 400);
     }
   });
+
+  test('a post can carry elevation gain and leave other stats out, and reaches only its audience', async () => {
+    // The app lets the runner choose the stats: here elevation is shown, pace and time are not.
+    const shared = { kind: 'run', distance_mi: 5.02, zone_name: 'Zone 2', elevation_gain_ft: 312 };
+    const friendsPost = await call('POST', '/api/entities/Post', { token: cara.token, body: { ...shared, title: 'cara hill run', visibility: 'friends' } });
+    assert.equal(friendsPost.status, 201, JSON.stringify(friendsPost.data));
+    assert.equal(friendsPost.data.elevation_gain_ft, 312);
+    assert.equal(friendsPost.data.avg_pace_sec ?? null, null);
+    assert.equal(friendsPost.data.duration_sec ?? null, null);
+    const publicPost = await call('POST', '/api/entities/Post', { token: cara.token, body: { ...shared, title: 'cara public hill run', visibility: 'public', elevation_gain_ft: 85 } });
+    assert.equal(publicPost.status, 201, JSON.stringify(publicPost.data));
+    const notNumber = await call('POST', '/api/entities/Post', { token: cara.token, body: { ...shared, title: 'bad', elevation_gain_ft: 'tall' } });
+    assert.equal(notNumber.status, 400);
+
+    // Someone who is not a friend: the public post with its elevation, and nothing of the friends one.
+    const open = await call('POST', '/api/entities/Post/query', { token: dan.token, body: { q: { created_by_id: cara.user.id } } });
+    assert.deepEqual(open.data.items.map((p) => [p.title, p.elevation_gain_ft]), [['cara public hill run', 85]]);
+    assert.equal((await call('GET', `/api/entities/Post/${friendsPost.data.id}`, { token: dan.token })).status, 404);
+    assert.ok(!(await feedTitles(dan)).includes('cara hill run'));
+    // Nobody but the author can change what a post shows.
+    assert.equal((await call('PUT', `/api/entities/Post/${publicPost.data.id}`, { token: dan.token, body: { elevation_gain_ft: 9000 } })).status, 403);
+
+    // A friend sees the friends post in the feed, elevation included.
+    const link = await connect(dan, cara);
+    assert.equal(link.data.status, 'accepted');
+    const feed = (await call('POST', '/api/functions/socialFeed', { token: dan.token, body: {} })).data.posts;
+    const seen = feed.find((p) => p.title === 'cara hill run');
+    assert.ok(seen, 'the friends post is in a friend\'s feed');
+    assert.equal(seen.elevation_gain_ft, 312);
+    assert.equal(seen.avg_pace_sec ?? null, null);
+    assert.equal((await call('GET', `/api/entities/Post/${friendsPost.data.id}`, { token: dan.token })).status, 404, 'the entity route still serves public posts and your own only');
+    await call('DELETE', '/api/entities/Connection/' + link.data.id, { token: dan.token });
+    assert.ok(!(await feedTitles(dan)).includes('cara hill run'));
+  });
 });
 
 describe('uploads', () => {

@@ -88,6 +88,12 @@ export async function listProfiles(token: string): Promise<SocialProfile[]> {
 
 // ---- feed and posts ---------------------------------------------------------------------
 
+/** A post shows elevation gain only when its author chose to; anything else there is not shown. */
+const elevationFt = (value: unknown): number | null => {
+  const feet = num(value);
+  return feet != null && feet >= 0 && feet <= 100000 ? feet : null;
+};
+
 function toPost(row: Record<string, unknown>): Post | null {
   const id = str(row.id);
   const ownerId = str(row.created_by_id);
@@ -103,6 +109,7 @@ function toPost(row: Record<string, unknown>): Post | null {
     durationSec: num(row.duration_sec) ?? 0,
     avgPaceSec: num(row.avg_pace_sec) ?? 0,
     zoneName: text(row.zone_name),
+    elevationGainFt: elevationFt(row.elevation_gain_ft),
     routePoints: toPath(row.route_points),
     visibility: text(row.visibility) || 'friends',
     authorHandle: text(row.author_handle),

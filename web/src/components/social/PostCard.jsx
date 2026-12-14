@@ -4,7 +4,7 @@ import { Download, Globe, Lock, Share2, Trash2, Users } from 'lucide-react';
 import { api } from '@/api/client';
 import ShareCardCanvas from './ShareCardCanvas';
 import RouteTrace from './RouteTrace';
-import { postLink, postText } from '@/lib/social';
+import { elevationGain, postLink, postText } from '@/lib/social';
 import { saveCanvas, shareCanvas } from '@/lib/shareCard';
 import { formatDuration, formatPace } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -26,6 +26,7 @@ function cardFromPost(post) {
     volume_lb: post.volume_lb || 0,
     set_count: post.set_count || 0,
     zone_name: post.zone_name || '',
+    elevation_gain_ft: elevationGain(post),
     title: post.title || '',
     handle: post.author_handle || '',
   };
@@ -85,12 +86,22 @@ export default function PostCard({ post, mine, onDeleted }) {
                     <span className="ml-1 text-xs text-muted-foreground">mi</span>
                   </p>
                   <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
-                    <span className="tabular-nums text-xs text-muted-foreground">
-                      {formatPace(post.avg_pace_sec)} /mi
-                    </span>
-                    <span className="tabular-nums text-xs text-muted-foreground">
-                      {formatDuration(post.duration_sec || 0)}
-                    </span>
+                    {/* A post from the app leaves out the stats its author chose not to show. */}
+                    {post.avg_pace_sec > 0 && (
+                      <span className="tabular-nums text-xs text-muted-foreground">
+                        {formatPace(post.avg_pace_sec)} /mi
+                      </span>
+                    )}
+                    {post.duration_sec > 0 && (
+                      <span className="tabular-nums text-xs text-muted-foreground">
+                        {formatDuration(post.duration_sec)}
+                      </span>
+                    )}
+                    {elevationGain(post) !== null && (
+                      <span className="tabular-nums text-xs text-muted-foreground">
+                        {elevationGain(post)} ft gain
+                      </span>
+                    )}
                     {post.zone_name && (
                       <span className="text-xs text-primary">{post.zone_name}</span>
                     )}
